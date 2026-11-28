@@ -282,7 +282,8 @@ def cmd_pending(a: argparse.Namespace) -> int:
         _print_request(r)
         print()
     if not a.all:
-        print(dim("approve: secondkey approve <id>    deny: secondkey deny <id>"))
+        hint = "secondkey approve" if len(reqs) == 1 else "secondkey approve <id>  (or --last)"
+        print(dim(f"approve: {hint}    deny: {hint.replace('approve', 'deny')}"))
     return 0
 
 
@@ -295,16 +296,38 @@ def cmd_show(a: argparse.Namespace) -> int:
     return 0
 
 
+def _pick_request(store: Store, rid: str | None, last: bool, verb: str):
+    """Find the request to decide: an explicit id (with or without the req_ prefix), the newest
+    pending one with --last, or the only pending one when no id is given."""
+    if rid:
+        r = store.get_request(rid) or (store.get_request("req_" + rid) if not rid.startswith("req_") else None)
+        if not r:
+            print(f"no request {rid}. See {bold('secondkey pending')}.", file=sys.stderr)
+        return r
+    pending = store.list_requests("pending", 50)
+    if not pending:
+        print("No requests waiting for approval.", file=sys.stderr)
+        return None
+    if last or len(pending) == 1:
+        r = pending[0]
+        print(f"{dim(verb)} {bold(r.id)}  {r.command[:100]}")
+        return r
+    print(f"{len(pending)} requests are waiting. Pick one:", file=sys.stderr)
+    for r in pending[:10]:
+        print(f"  {r.id}  {r.command[:80]}", file=sys.stderr)
+    print(f"Run {bold(f'secondkey {verb} <id>')}, or {bold(f'secondkey {verb} --last')} for the newest.", file=sys.stderr)
+    return None
+
+
 def _decide(a: argparse.Namespace, approve: bool) -> int:
     store = Store()
-    r = store.get_request(a.id)
+    r = _pick_request(store, a.id, a.last, "approve" if approve else "deny")
     if not r:
-        print(f"no request {a.id}", file=sys.stderr)
         return 1
     policy = load_policy(r.cwd)
     by = a.by or whoami()
     try:
-        r = store.decide(a.id, approve, by, policy.ttl_seconds, skip_snapshot=getattr(a, "no_snapshot", False))
+        r = store.decide(r.id, approve, by, policy.ttl_seconds, skip_snapshot=getattr(a, "no_snapshot", False))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -576,13 +599,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser("approve", help="turn the second key for a held command")
-    p.add_argument("id")
+    p.add_argument("id", nargs="?", help="request id (optional when only one is pending)")
+    p.add_argument("--last", action="store_true", help="approve the newest pending request")
     p.add_argument("--by", help="approver name (default: current user)")
     p.add_argument("--no-snapshot", action="store_true", help="run without taking a restore point")
     p.set_defaults(fn=lambda a: _decide(a, True))
 
     p = sub.add_parser("deny", help="reject a held command")
-    p.add_argument("id")
+    p.add_argument("id", nargs="?", help="request id (optional when only one is pending)")
+    p.add_argument("--last", action="store_true", help="deny the newest pending request")
     p.add_argument("--by")
     p.set_defaults(fn=lambda a: _decide(a, False))
 
