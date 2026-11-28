@@ -102,6 +102,10 @@ details p{margin:0 0 16px;color:var(--mute)}
 .wl input{flex:1 1 220px;font-size:16px;min-height:52px;padding:0 18px;border-radius:999px;border:0;background:#fff4ee;color:#120a05}
 .wl button{font-weight:600;font-size:16px;min-height:52px;padding:0 24px;border-radius:999px;border:0;background:#120a05;color:#fff4ee}
 .wl .msg{font-size:14px;font-weight:500;min-height:1.4em}
+.wl select{margin-bottom:8px;font:inherit;font-size:15px;min-height:46px;padding:0 16px;border-radius:999px;border:0;background:#fff4ee;color:#120a05;appearance:none;-webkit-appearance:none;
+ background-image:linear-gradient(45deg,transparent 50%,#120a05 50%),linear-gradient(135deg,#120a05 50%,transparent 50%);background-position:calc(100% - 22px) 50%,calc(100% - 16px) 50%;background-size:6px 6px;background-repeat:no-repeat}
+.wl button:disabled{opacity:.6;cursor:wait}
+.wl .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 footer{display:flex;flex-wrap:wrap;gap:24px 48px;justify-content:space-between;font-size:14px;color:var(--dim);padding-top:40px;padding-bottom:48px}
 footer div{flex:1 1 300px}
 @media (max-width:600px){.gate .prod{display:none}.chip .t{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
@@ -283,9 +287,18 @@ footer div{flex:1 1 300px}
 <section id="waitlist" class="wl" style="padding:0">
 <div class="wrap">
 <h2>let agents work.<br>keep the second key.</h2>
-<form id="wl" novalidate>
+<form id="wl" action="https://formspree.io/f/xjywdagr" method="POST" novalidate>
+<label for="wl-plan">interested in</label>
+<select id="wl-plan" name="interest">
+<option value="updates">just keep me posted</option>
+<option value="team">team: hosted approvals + slack</option>
+<option value="business">business: sso + 1-year audit</option>
+<option value="enterprise">enterprise: self-hosted, servicenow/jira</option>
+</select>
 <label for="wl-email">work email</label>
-<div class="r"><input id="wl-email" type="email" placeholder="you@company.com" autocomplete="email"><button type="submit">join waitlist</button></div>
+<div class="r"><input id="wl-email" name="email" type="email" placeholder="you@company.com" autocomplete="email" required><button type="submit" id="wl-btn">join waitlist</button></div>
+<input type="hidden" name="_subject" value="SecondKey waitlist signup">
+<input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
 <div class="msg" id="wl-msg" aria-live="polite"></div>
 </form>
 </div>
@@ -425,12 +438,20 @@ $('copy').addEventListener('click', () => {
   try { navigator.clipboard.writeText('pipx install secondkey\nsecondkey init').then(() => done(true), () => done(false)); } catch (e) { done(false); }
 });
 
-$('wl').addEventListener('submit', e => {
+$('wl').addEventListener('submit', async e => {
   e.preventDefault();
-  const v = $('wl-email').value.trim(), m = $('wl-msg');
+  const f = $('wl'), v = $('wl-email').value.trim(), m = $('wl-msg'), b = $('wl-btn');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) { m.textContent = 'enter a valid email first.'; return; }
-  m.textContent = "you're on the list. (demo only: nothing was sent or stored.)";
-  $('wl-email').value = '';
+  b.disabled = true; b.textContent = 'sending…'; m.textContent = '';
+  try {
+    const r = await fetch(f.action, { method: 'POST', body: new FormData(f), headers: { Accept: 'application/json' } });
+    if (r.ok) { m.textContent = "you're on the list. i'll be in touch."; f.reset(); }
+    else {
+      const d = await r.json().catch(() => ({}));
+      m.textContent = (d.errors && d.errors.map(x => x.message).join(', ')) || 'something went wrong. try again?';
+    }
+  } catch (err) { m.textContent = 'network error. try again?'; }
+  b.disabled = false; b.textContent = 'join waitlist';
 });
 
 render();
