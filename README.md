@@ -26,7 +26,7 @@
 <p align="center">
   <img src="https://raw.githubusercontent.com/Abhishek-dev18/SecondKey/main/assets/demo.gif" alt="Claude Code tries rm -rf data; SecondKey holds it; the human approves; a restore point is taken; secondkey undo brings the folder back" width="880">
 </p>
-<p align="center"><sub>A real run on Windows with Claude Code: held → approved → snapshot → undone. <a href="https://github.com/Abhishek-dev18/SecondKey/raw/main/assets/secondkey-demo.mp4">Download the MP4</a></sub></p>
+<p align="center"><sub>A real run on Windows with Claude Code: held → approved → snapshot → undone. <a href="https://github.com/Abhishek-dev18/SecondKey/raw/main/assets/secondkey-demo.mp4">Watch with sound (MP4, 26 s)</a></sub></p>
 
 ---
 
@@ -62,7 +62,7 @@ You decide in your terminal:
 
 ```console
 $ secondkey pending                 # what's waiting, with the blast radius
-$ secondkey approve req_37f20e      # turn the second key (or: secondkey deny)
+$ secondkey approve                # turn the second key (or: secondkey deny)
 $ secondkey undo snap_be3d7b        # changed your mind? put it back
 ```
 
@@ -120,7 +120,7 @@ Every query from any client is checked. Held queries fail with a normal Postgres
 | `secondkey init` | Write a policy and install the hook (`--agent cursor`, `--scope user`) |
 | `secondkey check "<cmd>"` | Show the category, decision and impact. Runs nothing |
 | `secondkey pending` | List held commands (`--all` for history) |
-| `secondkey approve <req>` / `deny <req>` | Turn the second key, or refuse |
+| `secondkey approve [req]` / `deny [req]` | Turn the second key, or refuse. The id is optional when one request is pending; `--last` picks the newest |
 | `secondkey snapshots` / `undo <snap or req>` | List restore points, restore one (`--dry-run`, `--mode`) |
 | `secondkey log` | Audit log (`--verify` checks the hash chain) |
 | `secondkey proxy --upstream host:5432` | Gate every query to a Postgres database |
@@ -159,7 +159,7 @@ More recipes (gate all prod SQL, block force pushes, Neon, retention) in the [po
 - MCP tools are gated by name; their effects can't be snapshotted automatically.
 - Approvals happen in the CLI; Slack sends notifications (buttons are planned).
 - Snapshots are local; Postgres dumps over 2 GB and file snapshots over 500 MB are refused and reported (use the Neon strategy for big databases).
-- Tested on Linux and on Windows with Claude Code (desktop app, Git Bash, PowerShell). On Windows, Claude Code often runs commands through PowerShell and the classifier is still Bash-oriented. macOS should work but is untested.
+- Tested on Linux and on Windows with Claude Code (desktop app, Git Bash, PowerShell). PowerShell is understood natively: `Remove-Item -Recurse`, `irm ... | iex`, `Get-Content .env`, `-EncodedCommand` and the usual aliases. macOS should work but is untested.
 
 <details>
 <summary><b>Development</b></summary>
@@ -170,7 +170,7 @@ pytest -q                                   # unit, git, files, stubbed k8s/terr
 SECONDKEY_TEST_PG='postgresql://postgres:postgres@localhost:5432/postgres' pytest -q   # + real Postgres and the proxy
 ```
 
-Releases: push a tag like `v0.2.2` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
+Releases: push a tag like `v0.3.0` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
 
 | Path | What it is |
 |---|---|

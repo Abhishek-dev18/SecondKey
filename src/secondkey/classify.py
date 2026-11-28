@@ -499,6 +499,8 @@ def _cloud(prog: str, argv: list[str]) -> list[Action]:
 
 def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _depth: int = 0) -> list[Action]:
     env = dict(os.environ if env is None else env)
+    if _depth == 0 and (PS_CMDLET_RE.search(command) or PS_HINT_RE.search(command)):  # PowerShell sent through a generic shell hook (e.g. Cursor on Windows)
+        return classify_powershell(command, cwd, env)
     pipes = _pipelines(command)
     if not pipes:
         return [Action("shell.unparsed", f"unparsable shell command: {command[:100]}")]
@@ -519,6 +521,9 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
         if prog in SHELLS and "-c" in argv and _depth < 3:
             inner = argv[argv.index("-c") + 1] if argv.index("-c") + 1 < len(argv) else ""
             actions.extend(classify_shell(inner, cwd, env, _depth + 1))
+            continue
+        if prog.lower().removesuffix(".exe") in ("powershell", "pwsh") and _depth < 3:
+            actions.extend(classify_powershell(shlex.join(argv), cwd, env, _depth + 1))
             continue
         if prog == "eval" and _depth < 3:
             actions.extend(classify_shell(" ".join(argv[1:]), cwd, env, _depth + 1))
@@ -587,9 +592,214 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
     return actions or [Action("shell.other", command[:120])]
 
 
+# ---------------------------------------------------------------- PowerShell
+
+PS_CMDLET_RE = re.compile(r"(?i)(?:^|[\s;|&(])(?:Remove|Get|Set|Add|Clear|Copy|Move|New|Out|Invoke|Stop|Restart|Format|"
+                          r"Initialize|Rename|Select|Start)-[A-Za-z]+\b")
+PS_HINT_RE = re.compile(r"(?i)(?:^|[\s;|&(])(?:iex|irm|iwr)(?=[\s;|)]|$)|\$env:|\$\{env:")
+PS_SHELLS = {"powershell", "pwsh"}
+PS_DELETE = {"remove-item", "rm", "del", "erase", "ri", "rd", "rmdir", "clear-content", "clc"}
+PS_LISTERS = {"get-childitem", "gci", "ls", "dir", "get-item", "gi"}
+PS_READ = {"get-content", "gc", "cat", "type", "select-string", "sls", "copy-item", "cp", "copy", "cpi",
+           "import-csv", "import-clixml", "get-filehash", "format-hex", "fhx"}
+PS_PURE_READ = {"get-content", "gc", "cat", "type", "select-string", "sls", "get-childitem", "gci", "ls", "dir",
+                "get-item", "gi", "test-path", "resolve-path", "get-filehash", "format-hex", "fhx"}
+PS_DOWNLOAD = {"irm", "iwr", "invoke-restmethod", "invoke-webrequest", "curl", "wget", "start-bitstransfer"}
+PS_EXPR = {"iex", "invoke-expression"}
+PS_SYSTEM = {"format-volume", "clear-disk", "initialize-disk", "remove-partition", "stop-computer", "restart-computer",
+             "diskpart", "format", "bcdedit"}
+PS_PATH_PARAMS = ("-path", "-literalpath", "-lp", "-pspath")
+PS_VALUE_PARAMS = ("-include", "-exclude", "-filter", "-credential", "-stream", "-encoding", "-value", "-depth")
+PS_NAME_VALUE_FLAGS = {"-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-workingdirectory", "-wd",
+                       "-configurationname", "-version", "-v", "-inputformat", "-outputformat", "-of", "-if"}
+
+
+def _ps_pipelines(command: str) -> list[tuple[list[str], str]]:
+    """Split PowerShell into (argv, operator-after) pairs. Backtick is the escape character, so
+    Windows paths keep their backslashes, and grouping parentheses are dropped."""
+    text = command.replace("\r\n", "\n").replace("\n", " ; ")
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+        lex.whitespace_split = True
+        lex.escape = "`"
+        lex.commenters = "#"
+        tokens = list(lex)
+    except ValueError:
+        return []
+    out: list[tuple[list[str], str]] = []
+    cur: list[str] = []
+    for t in tokens:
+        if t and set(t) <= set(";&|()"):
+            op = t.replace("(", "").replace(")", "")
+            if not op or (op == "&" and not cur):  # grouping, or the call operator `& "tool.exe"`
+                continue
+            out.append((cur, op))
+            cur = []
+        else:
+            cur.append(t)
+    out.append((cur, ""))
+    return [(a, op) for a, op in out if a]
+
+
+def _ps_expand(arg: str, env: dict[str, str]) -> str:
+    lower = {k.lower(): v for k, v in env.items()}
+    def rep(m: re.Match) -> str:
+        return lower.get((m.group(1) or m.group(2)).lower(), m.group(0))
+    return re.sub(r"\$\{env:([A-Za-z_][A-Za-z0-9_()]*)\}|\$env:([A-Za-z_][A-Za-z0-9_]*)", rep, arg, flags=re.I)
+
+
+def _ps_name(arg: str) -> str:
+    name = arg.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _ps_is_param(arg: str, *names: str) -> bool:
+    """PowerShell parameters are case-insensitive and may be shortened (-Recurse, -rec, -r)."""
+    a = arg.lower().split(":", 1)[0]
+    return len(a) > 1 and any(n.startswith(a) for n in names)
+
+
+def _ps_inner_command(args: list[str]) -> str | None:
+    """The script text passed to `powershell`/`pwsh`, or None for -File / an interactive shell."""
+    i = 0
+    while i < len(args):
+        a = args[i].lower()
+        if a in PS_NAME_VALUE_FLAGS:
+            i += 2
+            continue
+        if _ps_is_param(a, "-encodedcommand") and len(a) > 2 and i + 1 < len(args):
+            import base64
+            try:
+                return base64.b64decode(args[i + 1]).decode("utf-16-le")
+            except Exception:
+                return args[i + 1]
+        if a in ("-e", "-ec", "-enc") and i + 1 < len(args):
+            import base64
+            try:
+                return base64.b64decode(args[i + 1]).decode("utf-16-le")
+            except Exception:
+                return args[i + 1]
+        if _ps_is_param(a, "-command") and a not in ("-", ):
+            return " ".join(args[i + 1:])
+        if _ps_is_param(a, "-file"):
+            return None
+        if a.startswith("-"):
+            i += 1
+            continue
+        return " ".join(args[i:])
+    return None
+
+
+def _ps_targets(args: list[str]) -> list[str]:
+    targets: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-") and len(a) > 1:
+            if a.lower() != "-p" and any(_ps_is_param(a, p) for p in PS_PATH_PARAMS):
+                if ":" in a:
+                    targets.extend(a.split(":", 1)[1].split(","))
+                elif i + 1 < len(args):
+                    targets.extend(args[i + 1].split(","))
+                    i += 1
+            elif a.lower() == "-p" and i + 1 < len(args):  # -p is an accepted shortening of -Path
+                targets.extend(args[i + 1].split(","))
+                i += 1
+            elif any(_ps_is_param(a, p) for p in PS_VALUE_PARAMS) and ":" not in a:
+                i += 1
+            i += 1
+            continue
+        if not PS_CMDLET_RE.match(a):
+            targets.extend(x for x in a.split(",") if x)
+        i += 1
+    return [t if os.name == "nt" else t.replace("\\", "/") for t in targets]
+
+
+def classify_powershell(command: str, cwd: str, env: dict[str, str] | None = None, _depth: int = 0) -> list[Action]:
+    """Classify a PowerShell command line (Claude Code's PowerShell tool on Windows)."""
+    env = dict(os.environ if env is None else env)
+    pipes = _ps_pipelines(command)
+    if not pipes:
+        return [Action("shell.unparsed", f"unparsable PowerShell command: {command[:100]}")]
+    actions: list[Action] = []
+    for idx, (raw, _op) in enumerate(pipes):
+        argv = [_ps_expand(a, env) for a in raw]
+        if argv and argv[0] == ".":  # dot-sourcing
+            argv = argv[1:]
+        if not argv:
+            continue
+        name, args = _ps_name(argv[0]), argv[1:]
+        low = [a.lower() for a in args]
+        prev = pipes[idx - 1][0] if idx and pipes[idx - 1][1] == "|" else []
+        prev_name = _ps_name(prev[0]) if prev else ""
+        downloads = prev_name in PS_DOWNLOAD or any(a in PS_DOWNLOAD or "downloadstring" in a or "downloadfile" in a
+                                                    for a in low)
+        # irm https://x | iex, iex (irm https://x), iwr https://x | powershell -
+        if (name in PS_EXPR or name in PS_SHELLS) and downloads:
+            actions.append(Action("shell.pipe_to_shell", f"{prev_name or 'download'} ... | {argv[0]}"))
+            continue
+        if name in PS_EXPR and _depth < 3:
+            actions.extend(classify_powershell(" ".join(args), cwd, env, _depth + 1))
+            continue
+        if name in PS_SHELLS and _depth < 3:
+            inner = _ps_inner_command(args)
+            actions.extend(classify_powershell(inner, cwd, env, _depth + 1) if inner
+                           else [Action("shell.other", " ".join(argv)[:120])])
+            continue
+        if name == "cmd" and any(a in ("/c", "/k") for a in low) and _depth < 3:
+            i = next(i for i, a in enumerate(low) if a in ("/c", "/k"))
+            actions.extend(classify_powershell(" ".join(args[i + 1:]), cwd, env, _depth + 1))
+            continue
+        if re.search(r"(?i)\[(system\.)?environment\]::getenvironmentvariables", " ".join(argv)) or \
+                (name in PS_LISTERS and any(a.startswith("env:") for a in low)):
+            actions.append(Action("secrets.env_dump", f"{argv[0]} env: (prints environment variables)"))
+            continue
+        paths = _ps_targets(args)
+        redirect = any((a in (">", ">>", "2>", "*>") and i + 1 < len(args) and protected_path(args[i + 1]))
+                       or (a.startswith(">") and protected_path(a.lstrip(">"))) for i, a in enumerate(args))
+        if name == "secondkey" or redirect or (name not in PS_PURE_READ and any(protected_path(p) for p in paths)):
+            if name == "secondkey":  # let the shell classifier decide read-only vs approve vs admin
+                actions.extend(classify_shell(shlex.join(["secondkey"] + args), cwd, env, _depth + 1))
+            else:
+                actions.append(Action("secondkey.tamper", f"{argv[0]} would change SecondKey's own settings or state"))
+            continue
+        if name in PS_READ and any(is_secret_path(p) for p in (paths[:-1] if name in ("copy-item", "cp", "copy", "cpi") and len(paths) > 1 else paths)):
+            actions.append(Action("secrets.read", f"{argv[0]} reads a secret file: " + " ".join(args)[:100]))
+            continue
+        if name in PS_SYSTEM or (name in ("vssadmin", "wbadmin") and "delete" in low):
+            actions.append(Action("system.destructive", " ".join(argv)[:120]))
+            continue
+        if name in PS_DELETE:
+            if any(re.match(r"(?i)^(hk[a-z]{2,3}:|registry::)", p) for p in paths):
+                actions.append(Action("system.destructive", f"{argv[0]} on the registry: " + " ".join(paths)[:90]))
+                continue
+            recursive = any(_ps_is_param(a, "-recurse") for a in args if a.startswith("-")) or name in ("rd", "rmdir") \
+                and "/s" in low
+            if not paths and prev and _ps_name(prev[0]) in PS_LISTERS:  # Get-ChildItem x -Recurse | Remove-Item
+                paths = _ps_targets(prev[1:]) or ["."]
+                recursive = True  # it deletes whatever the listing returns, so treat it as a recursive delete
+            if name in ("clear-content", "clc"):
+                recursive = False
+            if not paths:
+                actions.append(Action("fs.delete_recursive", f"{argv[0]} (targets come from the pipeline)"))
+                continue
+            for a in _rm(["rm"] + (["-r"] if recursive else []) + ["--"] + paths, cwd, env):
+                a.summary = f"{argv[0]}{' -Recurse' if recursive else ''} {' '.join(paths)}"[:120]
+                actions.append(a)
+            continue
+        if name in PS_PURE_READ or re.match(r"^[a-z]+-[a-z]+$", name):  # other cmdlets: not destructive on their own
+            actions.append(Action("shell.other", " ".join(argv)[:120]))
+            continue
+        # external programs (git, psql, terraform, kubectl, docker, ...) work the same as in Bash
+        actions.extend(classify_shell(shlex.join([name] + args), cwd, env, _depth + 1))
+    return actions or [Action("shell.other", command[:120])]
+
+
 def classify_tool(tool_name: str, tool_input: dict[str, Any], cwd: str, env: dict[str, str] | None = None) -> list[Action]:
     """Classify a Claude Code / MCP tool call."""
-    if tool_name in ("Bash", "PowerShell", "shell", "run_shell_command"):
+    if tool_name == "PowerShell":
+        return classify_powershell(str(tool_input.get("command", "")), cwd, env)
+    if tool_name in ("Bash", "shell", "run_shell_command"):
         return classify_shell(str(tool_input.get("command", "")), cwd, env)
     if tool_name == "SQL":  # from the Postgres proxy
         from .proxy import classify_query
