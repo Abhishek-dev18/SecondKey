@@ -42,6 +42,12 @@ AI agents with real credentials keep destroying real data:
 
 A rule in the prompt doesn't stop an agent. **A gate the command has to pass through does.** SecondKey is that gate, and because it takes a restore point right before anything destructive runs, even a wrong "yes" can be undone.
 
+### Why I built this
+
+In my day job I work on an IAM platform where every production change goes through a change request: someone reviews it, it has a rollback plan, and it's logged. Then I started using AI coding agents, and they skip all of that. They run `rm -rf`, `git reset --hard` or `DROP TABLE` on their own judgment, and the only thing standing in the way is a line in the prompt.
+
+SecondKey brings that change-control habit to agents: risky commands wait for a human, a restore point is taken right before they run, and every decision is logged. It isn't a sandbox and it has limits (see [Known limits](#known-limits)), but it turns "the agent deleted it" into `secondkey undo`.
+
 ## Quick start
 
 ```bash
