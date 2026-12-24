@@ -16,14 +16,26 @@ ASK  policy: .secondkey/policy.yaml
 |---|---|
 | SQL | `sql.read` `sql.write` `sql.drop` `sql.truncate` `sql.delete` `sql.update` `sql.alter` `sql.drop_other` `sql.drop_database` `sql.other` `sql.interactive` |
 | Migrations | `db.reset` (prisma migrate reset, rails db:drop, manage.py flush, supabase db reset …) `db.migrate_down` (alembic downgrade, rake db:rollback, knex migrate:rollback …) |
-| Files | `fs.read` `fs.write` `fs.delete` `fs.delete_recursive` `fs.delete_critical` |
-| Git | `git.read` `git.write` `git.push` `git.force_push` `git.delete_remote_branch` `git.reset_hard` `git.clean` `git.branch_delete` `git.discard` `git.rewrite` |
+| Files | `fs.read` `fs.write` `fs.delete` `fs.delete_recursive` `fs.delete_critical` `fs.delete_unresolved` (target is an unset `$VAR`/`%VAR%`) `fs.overwrite` (`> file`, `sed -i`, `truncate`, `mv` onto a file) `fs.sync_delete` (`rsync --delete`) `fs.link_system` (link to `/`, `~`, `C:\`) |
+| Git | `git.read` `git.write` `git.push` `git.force_push` `git.delete_remote_branch` `git.reset_hard` `git.clean` `git.branch_delete` `git.discard` `git.rewrite` `git.worktree_remove` |
 | Infra | `tf.read` `tf.apply` `tf.destroy` `tf.state_write` `k8s.read` `k8s.write` `k8s.delete` `k8s.scale_to_zero` `k8s.exec` `docker.delete` `docker.other` `cloud.read` `cloud.write` `cloud.delete` |
 | Secrets | `secrets.read` `secrets.write` `secrets.env_dump` |
-| Other | `shell.other` `shell.unparsed` `shell.pipe_to_shell` `system.destructive` `mcp.<server>.<tool>` `tool.<Name>` |
+| Backups | `backup.destroy` (emptying the trash / Recycle Bin, `vssadmin delete shadows`, `tmutil deletelocalsnapshots`) |
+| APIs and remotes | `api.delete` (`curl -X DELETE`, `gh api -X DELETE`) `vcs.repo_delete` (`gh repo delete`) `remote.delete` (`ssh host rm …`) |
+| Running code | `run.build_test` (tests, builds, `make clean`: project restore point) `run.unread` (a script or program SecondKey can't read) `script.agent_written` (a script the agent wrote that deletes files) |
+| Other | `shell.other` `shell.unparsed` `shell.pipe_to_shell` `shell.pipe_unknown` `shell.decoded` `shell.obfuscated` `system.destructive` `mcp.<server>.<tool>` `tool.<Name>` |
 | SecondKey itself | `secondkey.read` (allowed) `secondkey.self_approve` `secondkey.admin` `secondkey.tamper` (always denied, can't be overridden) |
 
 ## Recipes
+
+**Skip project restore points before tests** (e.g. a very large repo):
+
+```yaml
+  - match: ["run.build_test"]
+    action: allow
+    snapshot: false
+```
+
 
 **Let the agent run anything in development, but gate production.** Use two policies: a relaxed one in the dev project, and the default in anything with prod credentials. Or make the prod one stricter:
 

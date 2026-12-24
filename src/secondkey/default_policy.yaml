@@ -12,13 +12,17 @@
 #
 # A command made of several parts (a && b; c | d) gets the strictest decision
 # of all its parts.
-version: 1
+version: 2
 
 rules:
   # Never: these leak data or can't be undone.
   - match: ["secrets.*", "shell.pipe_to_shell", "fs.delete_critical", "sql.drop_database", "system.destructive"]
     action: deny
     reason: "Blocked by policy: this can leak secrets or cause damage that can't be undone."
+  # Emptying the trash or deleting shadow copies / Time Machine snapshots removes the way back.
+  - match: ["backup.destroy"]
+    action: deny
+    reason: "Blocked by policy: this deletes backups or snapshots that recovery depends on."
 
   # Destructive and undoable: snapshot, then wait for the second key.
   - match: ["sql.drop", "sql.truncate", "sql.delete", "sql.update", "sql.alter", "sql.drop_other", "sql.other"]
@@ -32,7 +36,13 @@ rules:
     action: ask
   - match: ["tf.destroy", "tf.apply", "tf.state_write", "k8s.delete", "k8s.scale_to_zero"]
     action: ask
-  - match: ["docker.delete", "cloud.delete"]
+  - match: ["docker.delete", "cloud.delete", "api.delete", "vcs.repo_delete", "git.worktree_remove", "fs.sync_delete",
+            "remote.delete"]
+    action: ask
+  # Commands that hide what they really run, or deletes whose target depends on a variable SecondKey
+  # can't see. Asking is cheaper than guessing.
+  - match: ["shell.obfuscated", "shell.decoded", "shell.pipe_unknown", "fs.delete_unresolved", "fs.link_system",
+            "script.agent_written"]
     action: ask
   # MCP tools whose names look destructive.
   - match: ["mcp.*.*delete*", "mcp.*.*drop*", "mcp.*.*destroy*", "mcp.*.*remove*", "mcp.*.*truncate*",
@@ -40,7 +50,12 @@ rules:
     action: ask
 
   # Small and common: let it run, but keep a restore point.
-  - match: ["fs.delete"]
+  - match: ["fs.delete", "fs.overwrite"]
+    action: allow
+    snapshot: true
+  # Tests, builds, clean targets and scripts SecondKey can't read can delete files from inside the
+  # program. Let them run, but take a quick project restore point first (reused while nothing changes).
+  - match: ["run.build_test", "run.unread"]
     action: allow
     snapshot: true
 
@@ -83,3 +98,8 @@ snapshots:
   postgres_max_dump_mb: 2048
   # Postgres snapshot method: dump (pg_dump) or neon (instant branch via neonctl).
   postgres_strategy: dump
+  # Project restore points before tests/builds/unreadable scripts: changed + untracked files only
+  # in a git repo (ignored build output is skipped). Skipped when bigger than this.
+  project_max_mb: 200
+  # Reuse the last project restore point if nothing changed within this many minutes.
+  project_reuse_minutes: 10

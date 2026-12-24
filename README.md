@@ -92,14 +92,19 @@ $ secondkey undo snap_be3d7b        # changed your mind? put it back
 | **Migrations** `prisma migrate reset`, `alembic downgrade`, `rails db:drop`, `manage.py flush` and 10 more | Whole-database dump (needs a Postgres `DATABASE_URL`) | Whole database restored |
 | **Neon** (`postgres_strategy: neon`) | Just a timestamp, for any size | Branch rewound to that moment; current state kept as a branch |
 | **MySQL / MariaDB** | `mysqldump` of the tables | Replayed and row counts verified |
-| **Files** `rm`, `rm -rf`, `del`, `Remove-Item` | tar.gz of the paths | Put back (won't overwrite without `--force`) |
+| **Files** `rm`, `rm -rf`, `del`, `Remove-Item`, `find -delete`, `xargs rm`, `rsync --delete` | tar.gz of the paths (for `find`, just the files it would match) | Put back (won't overwrite without `--force`) |
+| **Overwrites** `> file`, `truncate`, `sed -i`, `mv`/`cp` onto an existing file | Copy of the file before it changes | Put back |
+| **Scripts** `bash clean.sh`, `./x.sh`, `python x.py`, `node x.js`, `npm run X`, `make X`, `.ps1` | Read before they run; each delete inside is handled like the same command typed directly | As for the command inside |
+| **Tests and builds** `cargo test`, `pytest`, `npm test`, `make clean`, `go test`, Gradle, Maven, `dotnet` | Project restore point: changed and untracked files (ignored build output skipped) + the HEAD commit | Missing files put back and deleted tracked files checked out; files you changed since are kept unless `--force` |
 | **Git** force push, `reset --hard`, `clean`, `branch -D`, stash drop | Commits pinned under `refs/secondkey/`, uncommitted work saved | Remote restored, branch recreated, edits re-applied |
 | **AWS** `delete-volume`, `delete-db-instance`, `s3 rm/rb` | EBS / RDS snapshot, or S3 objects downloaded | New volume, instance restored, objects uploaded back |
-| **Docker** `volume rm`, `volume prune` | Volume contents archived | Volume recreated and unpacked |
+| **Docker** `volume rm`, `volume prune`, `compose down -v` | Volume contents archived (compose volumes read from the compose file) | Volume recreated and unpacked |
 | **Kubernetes** `kubectl delete` | Objects exported as YAML | `kubectl apply` (volume data not included) |
 | **Terraform** `destroy`, `apply`, `state rm/mv` | State + config commit | State surgery reversed; for destroy, it tells you how to recreate, and doesn't pretend |
 
-**Can't be undone, so denied or held without a snapshot:** sent emails, payments and webhooks, `DROP DATABASE`, cloud deletes without a provider, anything reading secrets. Before you approve, you see the blast radius: row counts per table, and for `DELETE … WHERE` how many rows match.
+**Can't be undone, so denied or held without a snapshot:** sent emails, payments and webhooks, `DROP DATABASE`, cloud deletes without a provider, `gh repo delete` and `DELETE` API calls, anything reading secrets, and anything that destroys the way back (emptying the trash or Recycle Bin, `vssadmin delete shadows`, `tmutil deletelocalsnapshots`).
+
+**Hard to fool:** disguised commands (`/bin/r[m]`, `$(echo rm)`, base64 piped into `sh`), shell functions that wrap a delete, deletes whose target is an unset `$VAR` or `%VAR%`, links to system folders, and deletes of the project folder, a parent of it or a system folder are all caught. Before you approve, you see the blast radius: row counts per table, and for `DELETE … WHERE` how many rows match.
 
 ## Beyond shell commands: the Postgres proxy
 
@@ -160,6 +165,7 @@ More recipes (gate all prod SQL, block force pushes, Neon, retention) in the [po
 
 ## Known limits
 
+- Scripts are read before they run (shell, Python, Node, Ruby, Perl, PowerShell, npm scripts, Makefiles), but only for deletes written plainly. A path built at run time, or a delete inside compiled code or a test, isn't visible: for tests, builds and scripts SecondKey can't read, it takes a project restore point instead of blocking. A script that downloads and runs more code is out of reach.
 - Other databases and APIs called from agent-written code aren't covered (use the Postgres proxy and scoped credentials).
 - An agent's own script could edit SecondKey's files directly; the guard covers tool calls and shell commands. Running the agent as a separate OS user closes this.
 - MCP tools are gated by name; their effects can't be snapshotted automatically.
@@ -176,7 +182,7 @@ pytest -q                                   # unit, git, files, stubbed k8s/terr
 SECONDKEY_TEST_PG='postgresql://postgres:postgres@localhost:5432/postgres' pytest -q   # + real Postgres and the proxy
 ```
 
-Releases: push a tag like `v0.3.0` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
+Releases: push a tag like `v0.4.0` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
 
 | Path | What it is |
 |---|---|

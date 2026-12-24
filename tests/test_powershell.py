@@ -44,7 +44,7 @@ def cats(cmd: str, cwd: str, tool: str = "PowerShell") -> list[str]:
     # machine-level damage
     ("Format-Volume -DriveLetter D", "system.destructive"),
     ("Remove-Item HKCU:\\Software\\Foo -Recurse", "system.destructive"),
-    ("vssadmin delete shadows /all", "system.destructive"),
+    ("vssadmin delete shadows /all", "backup.destroy"),
     # external programs behave exactly as in Bash
     ("git push --force origin main", "git.force_push"),
     ("psql $env:DATABASE_URL -c 'DROP TABLE users'", "sql.drop"),

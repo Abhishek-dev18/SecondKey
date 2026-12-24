@@ -63,6 +63,7 @@ class Policy:
     notify: dict[str, Any] = field(default_factory=dict)
     snapshots: dict[str, Any] = field(default_factory=dict)
     source: str = "built-in"
+    version: int = 2
 
     @property
     def wait_seconds(self) -> float:
@@ -100,6 +101,11 @@ class Policy:
         for i, rule in enumerate(self.rules):
             if rule.matches(action.category):
                 return Verdict(action, rule.action, rule.snapshot, f"rules[{i}] {', '.join(rule.match)[:60]}", rule.reason)
+        if self.version < 2 and any(fnmatch.fnmatchcase(action.category, c) for c in NEW_IN_V2):
+            # A policy file written before these categories existed: use the built-in rule for them
+            # rather than silently allowing (e.g. backup.destroy), unless the file mentions them.
+            v = builtin_policy().verdict(action)
+            return Verdict(action, v.decision, v.snapshot, "built-in rule (category added in v0.4)", v.reason)
         return Verdict(action, self.default, False, "default")
 
     def evaluate(self, actions: list[Action]) -> Decision:
@@ -107,7 +113,7 @@ class Policy:
         if not verdicts:
             return Decision("allow", [], "nothing to check")
         worst = max(verdicts, key=lambda v: STRICTNESS[v.decision])
-        reason = worst.reason or (f"{worst.action.category} → {worst.decision}")
+        reason = worst.reason or (f"{worst.action.category} → {worst.decision} ({worst.action.summary[:140]})")
         return Decision(worst.decision, verdicts, reason)
 
 
@@ -131,8 +137,26 @@ def parse_policy(data: dict[str, Any], source: str) -> Policy:
             raise PolicyError(f"{source}: rules[{i}].action must be allow, ask or deny (got {action!r})")
         snapshot = bool(r.get("snapshot", action == "ask"))
         rules.append(Rule([str(m) for m in match], action, snapshot, r.get("reason")))
+    try:
+        version = int(data.get("version", 1))
+    except (TypeError, ValueError):
+        version = 1
     return Policy(rules, default, dict(data.get("approval") or {}), dict(data.get("notify") or {}),
-                  dict(data.get("snapshots") or {}), source)
+                  dict(data.get("snapshots") or {}), source, version)
+
+
+# Categories added in v0.4. Older policy files fall back to the built-in rules for these.
+NEW_IN_V2 = ("backup.destroy", "fs.delete_unresolved", "fs.link_system", "fs.overwrite", "fs.sync_delete",
+             "shell.obfuscated", "shell.decoded", "shell.pipe_unknown", "git.worktree_remove", "remote.delete",
+             "api.delete", "vcs.repo_delete", "run.build_test", "run.unread", "script.agent_written")
+_BUILTIN: "Policy | None" = None
+
+
+def builtin_policy() -> "Policy":
+    global _BUILTIN
+    if _BUILTIN is None:
+        _BUILTIN = parse_policy(yaml.safe_load(default_policy_text()), "built-in default")
+    return _BUILTIN
 
 
 def default_policy_text() -> str:

@@ -326,6 +326,66 @@ def _generic_sql(prog: str, argv: list[str], env: dict[str, str]) -> list[Action
     return out
 
 
+SYSTEM_DIRS = {"/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/sbin", "/sys",
+               "/usr", "/var", "/opt", "/system", "/library", "/applications", "/users", "/home", "/private",
+               "/usr/bin", "/usr/lib", "/usr/local", "/var/lib",
+               "c:", "c:/windows", "c:/windows/system32", "c:/program files", "c:/program files (x86)", "c:/users",
+               "c:/programdata"}
+BACKUP_PATH_MARKERS = ("/.trash", "/.local/share/trash", "$recycle.bin", "/system volume information")
+UNRESOLVED_VAR = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_()]*%|\$\(|`")
+
+
+def _key(path: str) -> str:
+    k = path.replace("\\", "/").rstrip("/").lower()
+    return k or "/"
+
+
+def is_system_dir(path: str) -> bool:
+    """/, /usr, /Users, ~, C:\\Windows\\System32 and the like."""
+    k = _key(path)
+    return k in SYSTEM_DIRS or k == _key(os.path.expanduser("~")) or re.fullmatch(r"[a-z]:", k) is not None
+
+
+def _is_ancestor(parent: str, child: str) -> bool:
+    p, c = _key(os.path.normpath(parent)), _key(os.path.normpath(child))
+    return c != p and c.startswith(p.rstrip("/") + "/")
+
+
+def _expand_win(arg: str, env: dict[str, str]) -> str:
+    lower = {k.lower(): v for k, v in env.items()}
+    return re.sub(r"%([A-Za-z_][A-Za-z0-9_()]*)%", lambda m: lower.get(m.group(1).lower(), m.group(0)), arg)
+
+
+def _dangerous_links(path: str, cwd: str, limit: int = 5000) -> list[str]:
+    """Links inside a folder that point at a system folder, the home folder or a parent of cwd.
+
+    Some delete tools follow symlinks and Windows junctions, which is how a
+    project-folder delete has wiped a whole home folder.
+    """
+    found: list[str] = []
+    stack, seen = [path], 0
+    while stack and seen < limit:
+        d = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            seen += 1
+            try:
+                link = e.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(e.path))
+            except OSError:
+                link = False
+            if link:
+                real = os.path.realpath(e.path)
+                if is_system_dir(real) or _is_ancestor(real, cwd) or _key(real) == _key(cwd) or \
+                        _is_ancestor(real, os.path.expanduser("~")):
+                    found.append(f"{e.path} -> {real}")
+            elif e.is_dir(follow_symlinks=False):
+                stack.append(e.path)
+    return found
+
+
 def _rm(argv: list[str], cwd: str, env: dict[str, str]) -> list[Action]:
     recursive, targets, end = False, [], False
     for a in argv[1:]:
@@ -336,21 +396,41 @@ def _rm(argv: list[str], cwd: str, env: dict[str, str]) -> list[Action]:
             if a in ("--recursive",) or (not a.startswith("--") and re.search(r"[rR]", a)):
                 recursive = True
             continue
-        targets.append(_expand(a, env))
+        targets.append(_expand_win(_expand(a, env), env))
+    shown = " ".join(targets) if targets else "(no targets)"
+    label = f"rm {'-r ' if recursive else ''}{shown}"
+    unresolved = [t for t in targets if UNRESOLVED_VAR.search(t)]
+    if unresolved:
+        # An empty or unknown variable can turn `rm -rf "$DIR/"` into `rm -rf /`.
+        return [Action("fs.delete_unresolved", f"{label} (can't tell what {unresolved[0]} expands to)", "project",
+                       {"cwd": cwd})]
     paths: list[str] = []
     for t in targets:
-        full = t if os.path.isabs(t) else os.path.join(cwd, t)
+        full = t if os.path.isabs(t) or re.match(r"^[A-Za-z]:[\\/]", t) else os.path.join(cwd, t)
         matches = glob.glob(full) if any(c in t for c in "*?[") else [full]
         paths.extend(os.path.normpath(m) for m in matches)
-    critical = {"/", os.path.expanduser("~"), os.path.normpath(cwd)}
-    roots = {os.path.normpath(p) for p in paths}
-    if roots & critical or any(p in ("/*", "~/*") for p in targets) or any(is_secret_path(p) for p in paths):
+    note, cat = "", None
+    if any(any(m in _key(p) for m in BACKUP_PATH_MARKERS) for p in paths):
+        return [Action("backup.destroy", f"{label} (empties the trash / recycle bin)")]
+    critical = [p for p in paths if is_system_dir(p) or _key(p) == _key(cwd) or _is_ancestor(p, cwd)]
+    if critical or any(p in ("/*", "~/*") for p in targets) or any(is_secret_path(p) for p in paths):
         cat = "fs.delete_critical"
-    else:
-        cat = "fs.delete_recursive" if recursive else "fs.delete"
-    shown = " ".join(targets) if targets else "(no targets)"
-    return [Action(cat, f"rm {'-r ' if recursive else ''}{shown}", "files" if paths else None,
-                   {"paths": paths, "cwd": cwd})]
+        note = f" (would delete {critical[0]}, which is a system folder, home, or this project or a parent of it)" if critical else ""
+    elif is_system_dir(cwd) and any(not os.path.isabs(t) for t in targets):
+        cat, note = "fs.delete_critical", f" (the working folder {cwd} is a system folder)"
+    elif recursive:
+        for p in paths:
+            follow = p if not targets or not any(t.endswith(("/", "\\")) for t in targets) else os.path.realpath(p)
+            if os.path.islink(p) and targets and any(t.endswith(("/", "\\")) for t in targets) and is_system_dir(follow):
+                cat, note = "fs.delete_critical", f" ({p} is a link to {follow})"
+                break
+            if os.path.isdir(p) and not os.path.islink(p):
+                bad = _dangerous_links(p, cwd)
+                if bad:
+                    cat, note = "fs.delete_critical", f" (contains a link that points outside: {bad[0]})"
+                    break
+    cat = cat or ("fs.delete_recursive" if recursive else "fs.delete")
+    return [Action(cat, label + note, "files" if paths else None, {"paths": paths, "cwd": cwd})]
 
 
 def _git(argv: list[str], cwd: str, env: dict[str, str]) -> list[Action]:
@@ -391,8 +471,19 @@ def _git(argv: list[str], cwd: str, env: dict[str, str]) -> list[Action]:
     if sub == "branch" and any(f in ("-D", "-d", "--delete") for f in flags):
         t["branches"] = pos
         return [Action("git.branch_delete", "git branch " + " ".join(rest), "git", t)]
+    if sub == "worktree" and pos[:1] in (["remove"], ["rm"], ["prune"]):
+        if pos[0] == "prune":
+            return [Action("git.worktree_remove", "git worktree prune")]
+        wt = os.path.normpath(os.path.join(repo, _expand(pos[1], env))) if len(pos) > 1 else None
+        if wt and (is_system_dir(wt) or _key(wt) == _key(cwd) or _is_ancestor(wt, cwd)):
+            return [Action("fs.delete_critical", f"git worktree remove {pos[1]} (this folder or a parent of it)")]
+        # untracked and ignored files in the worktree are lost, so save the whole folder
+        return [Action("git.worktree_remove", "git worktree " + " ".join(rest), "files" if wt else None,
+                       {"paths": [wt] if wt else [], "cwd": cwd})]
     if (sub == "checkout" and ("--" in rest and ("." in rest or len(rest) > 1))) or \
-       (sub == "restore" and "--staged" not in flags) or (sub == "stash" and pos[:1] in (["drop"], ["clear"])):
+       (sub == "restore" and ("--staged" not in flags or any(f in ("--worktree", "-W") for f in flags)
+                              or any(f.startswith("-") and not f.startswith("--") and "W" in f for f in flags))) or \
+       (sub == "stash" and pos[:1] in (["drop"], ["clear"])):
         return [Action("git.discard", f"git {sub} " + " ".join(rest), "git", t)]
     if sub in ("rebase", "filter-branch", "filter-repo", "update-ref", "reflog", "gc", "prune") and \
        (sub != "reflog" or (pos[:1] in (["expire"], ["delete"]))):
@@ -447,8 +538,30 @@ def _helm(argv: list[str]) -> list[Action]:
     return [Action("k8s.read", f"helm {verb}")]
 
 
-def _docker(argv: list[str]) -> list[Action]:
-    args = [a for a in argv[1:] if not a.startswith("-")]
+COMPOSE_VALUE_FLAGS = {"-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory",
+                       "--ansi", "--progress", "-H", "--host", "--context", "-c", "--log-level", "--config"}
+
+
+def _docker(argv: list[str], cwd: str = ".", env: dict[str, str] | None = None) -> list[Action]:
+    args, k = [], 1
+    while k < len(argv):  # positional words, skipping the values of options like -p NAME / -f FILE
+        a = argv[k]
+        if a in COMPOSE_VALUE_FLAGS:
+            k += 2
+            continue
+        if not a.startswith("-"):
+            args.append(a)
+        k += 1
+    compose = os.path.basename(argv[0]).endswith("-compose")
+    sub = args[:1] if compose else (args[1:2] if args[:1] == ["compose"] else [])
+    if (compose or args[:1] == ["compose"]) and sub == ["down"] and any(a in ("-v", "--volumes") for a in argv):
+        vols = _compose_volumes(argv, cwd, env or {})
+        if vols:
+            return [Action("docker.delete", f"docker compose down -v (volumes {', '.join(vols[:4])})", "docker",
+                           {"volumes": vols})]
+        return [Action("docker.delete", "docker compose down -v (couldn't find the volumes in a compose file)")]
+    if compose and sub:
+        args = ["compose"] + args
     joined = " ".join(args[:2])
     if joined == "volume rm" or (args[:1] == ["volume"] and len(args) > 2 and args[1] == "rm"):
         vols = args[2:]
@@ -495,21 +608,317 @@ def _cloud(prog: str, argv: list[str]) -> list[Action]:
     return [Action("cloud.write", f"{prog} {text}"[:120])]
 
 
+# ---------------------------------------------------------------- helpers for v0.4/v0.5
+
+DELETE_PROGS = {"rm", "unlink", "rmdir", "shred", "rimraf", "del", "erase", "rd", "trash", "trash-put"}
+DECODERS = {"base64", "base32", "xxd", "openssl", "rev", "gunzip", "zcat", "uudecode", "basenc"}
+SCRIPT_LANG_PROGS = {"python": "python", "python3": "python", "python2": "python", "py": "python", "pypy3": "python",
+                     "node": "node", "deno": "node", "tsx": "node", "ts-node": "node", "bun": "node",
+                     "ruby": "ruby", "perl": "perl"}
+INLINE_FLAGS = {"python": ("-c",), "node": ("-e", "--eval", "-p", "--print"), "ruby": ("-e",), "perl": ("-e", "-E")}
+SSH_VALUE_FLAGS = {"-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-m", "-O", "-Q",
+                   "-S", "-W", "-w", "-B", "-P"}
+XARGS_VALUE_FLAGS = {"-n", "-I", "-i", "-P", "-d", "-L", "-l", "-s", "-E", "-a", "--max-args", "--replace",
+                     "--max-procs", "--delimiter", "--max-lines", "--arg-file"}
+BUILD_TEST_SCRIPT = re.compile(r"^(test|tests|build|clean|e2e|ci|check|verify|test:.*|build:.*|clean:.*|e2e:.*)$")
+SYSTEM_LINK_PROGS = {"ln", "mklink"}
+
+
+def _lang_of(prog: str) -> str | None:
+    p = prog.lower().removesuffix(".exe")
+    if p in SCRIPT_LANG_PROGS:
+        return SCRIPT_LANG_PROGS[p]
+    if re.fullmatch(r"python\d+(\.\d+)?", p):
+        return "python"
+    return None
+
+
+def _extract_functions(command: str) -> tuple[str, dict[str, str]]:
+    """Pull `name() { body; }` / `function name { body; }` definitions out of a command line."""
+    funcs: dict[str, str] = {}
+    out, i = [], 0
+    head = re.compile(r"(?:\bfunction\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?|\b([A-Za-z_][\w.-]*)\s*\(\s*\))\s*\{")
+    while True:
+        m = head.search(command, i)
+        if not m:
+            out.append(command[i:])
+            break
+        depth, j = 1, m.end()
+        while j < len(command) and depth:
+            depth += {"{": 1, "}": -1}.get(command[j], 0)
+            j += 1
+        if depth:  # unbalanced: leave it alone
+            out.append(command[i:])
+            break
+        funcs[m.group(1) or m.group(2)] = command[m.end():j - 1].strip().rstrip(";")
+        out.append(command[i:m.start()])
+        i = j
+        while i < len(command) and command[i] in " ;\t":
+            i += 1
+        out.append("; ")
+    return "".join(out), funcs
+
+
+def _call_function(body: str, args: list[str]) -> str:
+    quoted = [shlex.quote(a) for a in args]
+
+    def rep(m: re.Match) -> str:
+        n = m.group(1) or m.group(2) or m.group(3)
+        if n in ("@", "*"):
+            return " ".join(quoted)
+        k = int(n)
+        return quoted[k - 1] if 0 < k <= len(quoted) else "''"
+    return re.sub(r"\"\$\{?([1-9@*])\}?\"|\$\{([1-9@*])\}|\$([1-9@*])", rep, body)
+
+
+def _resolve_command_name(argv: list[str], env: dict[str, str]) -> tuple[list[str], str | None]:
+    """Undo tricks that hide the program name: /bin/r[m], r?m, $(echo rm), `echo rm`, $CMD.
+
+    Returns (argv with a plain name, reason it couldn't be resolved or None).
+    """
+    first = argv[0]
+    if first.startswith(("$(", "`")):
+        closer = ")" if first.startswith("$(") else "`"
+        n = next((k for k, t in enumerate(argv) if (k > 0 or len(t) > 2) and t.endswith(closer)), None)
+        if n is None:
+            return argv, "the program name comes from a command substitution"
+        text = " ".join(argv[:n + 1])
+        m = re.fullmatch(r"(?:\$\(|`)\s*(?:echo|printf)\s+(?:-[neE]+\s+)?['\"]?([\w./-]+)['\"]?\s*(?:\)|`)", text)
+        if not m:
+            return argv, f"the program name comes from {text[:40]}"
+        return [m.group(1)] + argv[n + 1:], None
+    if "$" in first or re.search(r"%\w+%", first):
+        val = _expand_win(_expand(first, env), env)
+        if "$" in val or re.search(r"%\w+%", val) or not val.strip():
+            return argv, f"the program name is a variable ({first})"
+        return shlex.split(val) + argv[1:], None
+    if any(c in first for c in "*?["):
+        if "/" in first or "\\" in first:
+            hits = glob.glob(first)
+        else:
+            hits = []
+            for d in os.environ.get("PATH", "").split(os.pathsep):
+                if d:
+                    hits.extend(glob.glob(os.path.join(d, first)))
+        names = sorted({os.path.basename(h) for h in hits})
+        if len(names) == 1:
+            return [names[0]] + argv[1:], None
+        return argv, f"the program name is a pattern ({first}) that matches {len(names)} programs"
+    return argv, None
+
+
+def _pipe_source(pipes: list[tuple[list[str], str]], idx: int, cwd: str,
+                 env: dict[str, str]) -> tuple[str | None, bool, str]:
+    """For `<producer> | ... | sh`, work out the text the shell will run.
+
+    Returns (text or None, whether it was decoded, the producer program name).
+    """
+    chain = []
+    k = idx - 1
+    while k >= 0 and pipes[k][1] == "|":
+        chain.insert(0, _unwrap(pipes[k][0]))
+        k -= 1
+    if not chain or not chain[0]:
+        return None, False, ""
+    producer = chain[0]
+    pname = os.path.basename(producer[0])
+    if pname in ("echo", "printf"):
+        words = [w for w in producer[1:] if not re.fullmatch(r"-[neE]+", w)]
+        text: str | None = " ".join(words)
+        if pname == "printf" and words:
+            text = words[0].replace("%s", " ".join(words[1:])).replace("\\n", "\n")
+    elif pname == "cat" and len(producer) == 2:
+        from .scripts import read_text
+        text = read_text(os.path.join(cwd, _expand(producer[1], env)))
+    else:
+        return None, False, pname
+    decoded = False
+    for f in chain[1:]:
+        fname = os.path.basename(f[0]) if f else ""
+        flags = set(f[1:]) if f else set()
+        try:
+            if fname in ("base64", "basenc") and flags & {"-d", "--decode", "-D"}:
+                import base64
+                text = base64.b64decode((text or "").strip() + "==").decode("utf-8", "replace")
+            elif fname == "base32" and flags & {"-d", "--decode"}:
+                import base64
+                text = base64.b32decode((text or "").strip()).decode("utf-8", "replace")
+            elif fname == "xxd" and "-r" in flags:
+                text = bytes.fromhex(re.sub(r"\s", "", text or "")).decode("utf-8", "replace")
+            elif fname == "rev":
+                text = "\n".join(line[::-1] for line in (text or "").split("\n"))
+            else:
+                return None, decoded, pname
+        except Exception:
+            return None, True, pname
+        decoded = True
+    return text, decoded, pname
+
+
+def _code_actions(code: str, lang: str, cwd: str, env: dict[str, str], depth: int, where: str) -> list[Action]:
+    """Deletes written as code (shutil.rmtree, fs.rmSync, FileUtils.rm_rf ...) and shell commands embedded in it."""
+    from .scripts import code_deletes, embedded_commands
+    out: list[Action] = []
+    for cat, text, path in code_deletes(code, lang):
+        label = f"{where}: {text}"
+        if path and cat in ("fs.delete", "fs.delete_recursive"):
+            for a in _rm(["rm"] + (["-r"] if cat == "fs.delete_recursive" else []) + ["--", path], cwd, env):
+                a.summary = label + (a.summary[a.summary.find(" ("):] if " (" in a.summary else "")
+                out.append(a)
+        elif path and cat == "fs.overwrite":
+            full = os.path.normpath(os.path.join(cwd, path))
+            if os.path.isfile(full):
+                out.append(Action("fs.overwrite", label, "files", {"paths": [full], "cwd": cwd}))
+        elif cat != "fs.overwrite":
+            # the target isn't a plain string, so protect the whole project instead
+            out.append(Action(cat, f"{label} (target not known in advance)", "project", {"cwd": cwd}))
+    if depth < 4:
+        for cmd in embedded_commands(code):
+            for a in classify_shell(cmd, cwd, env, depth + 1):
+                a.summary = f"{where}: {a.summary}"
+                out.append(a)
+    return out
+
+
+def _script_actions(path: str, cwd: str, env: dict[str, str], depth: int, lang: str | None = None) -> list[Action]:
+    """Read a script file the command runs and classify what's inside it."""
+    from .scripts import interpreter, read_text, shell_lines
+    full = os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    name = os.path.basename(full)
+    text = read_text(full)
+    if text is None:
+        why = "it doesn't exist yet" if not os.path.exists(full) else "it's binary or too large to read"
+        return [Action("run.unread", f"runs {name} ({why}); taking a project restore point", "project",
+                       {"cwd": cwd, "script": full})]
+    kind = lang or interpreter(full, text)
+    where = f"in {name}"
+    acts: list[Action] = []
+    if depth >= 4:
+        return [Action("run.unread", f"runs {name} (scripts nested too deeply to follow)", "project", {"cwd": cwd, "script": full})]
+    if kind == "sh":
+        local = dict(env)
+        for line in shell_lines(text):
+            m = re.fullmatch(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S*)", line)
+            if m:
+                local[m.group(1)] = _expand(m.group(2).strip("'\""), local)
+                continue
+            for a in classify_shell(line, cwd, local, depth + 1):
+                a.summary = f"{where}: {a.summary}"
+                acts.append(a)
+    elif kind == "powershell":
+        acts = [Action(a.category, f"{where}: {a.summary}", a.provider, a.target)
+                for a in classify_powershell(text, cwd, env, depth + 1)]
+    elif kind in ("python", "node", "ruby", "perl"):
+        acts = _code_actions(text, kind, cwd, env, depth, where)
+    else:
+        return [Action("run.unread", f"runs {name} (unknown script type); taking a project restore point", "project",
+                       {"cwd": cwd, "script": full})]
+    for a in acts:
+        a.target = {**a.target, "script": full}
+    return acts or [Action("shell.other", f"runs {name} (nothing destructive found inside)", None, {"script": full})]
+
+
+def _compose_volumes(argv: list[str], cwd: str, env: dict[str, str]) -> list[str]:
+    """Named volumes `docker compose down -v` would delete, read from the compose file."""
+    import yaml
+    files = _opt_value(argv, ("-f",), ("--file",))
+    if not files:
+        files = [n for n in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+                 if os.path.isfile(os.path.join(cwd, n))][:1]
+    project = (_opt_value(argv, ("-p",), ("--project-name",)) or [None])[-1] or env.get("COMPOSE_PROJECT_NAME")
+    vols: list[str] = []
+    for f in files:
+        try:
+            with open(os.path.join(cwd, f), encoding="utf-8") as fh:
+                doc = yaml.safe_load(fh) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        name = project or doc.get("name") or re.sub(r"[^a-z0-9_-]", "", os.path.basename(os.path.abspath(cwd)).lower())
+        for key, spec in (doc.get("volumes") or {}).items():
+            spec = spec or {}
+            if isinstance(spec, dict) and spec.get("external"):
+                continue
+            vols.append(str(spec.get("name")) if isinstance(spec, dict) and spec.get("name") else f"{name}_{key}")
+    return vols
+
+
+def _redirect_overwrites(args: list[str], cwd: str, env: dict[str, str]) -> list[str]:
+    """Existing files a `>` redirect would truncate (not >>, not /dev/*)."""
+    out = []
+    for i, a in enumerate(args):
+        target = None
+        if a in (">", "1>", ">|") and i + 1 < len(args):
+            target = args[i + 1]
+        elif re.fullmatch(r"(?:1)?>\|?[^>&].*", a):
+            target = re.sub(r"^1?>\|?", "", a)
+        if target and not target.startswith(("/dev/", "&")):
+            full = os.path.normpath(os.path.join(cwd, _expand(target, env)))
+            if os.path.isfile(full):
+                out.append(full)
+    return out
+
+
+def _find_target(argv: list[str], cwd: str) -> tuple[list[str], list[str]]:
+    """(start paths, find argv without -delete / -exec) for a deleting find."""
+    args = argv[1:]
+    starts, i = [], 0
+    while i < len(args) and not (args[i].startswith(("-", "(", "!")) and args[i] not in ("-", )):
+        starts.append(args[i])
+        i += 1
+    rest, j = [], i
+    while j < len(args):
+        a = args[j]
+        if a == "-delete":
+            j += 1
+            continue
+        if a in ("-exec", "-execdir", "-ok", "-okdir"):
+            while j < len(args) and args[j] not in (";", "\\;", "+"):
+                j += 1
+            j += 1
+            continue
+        rest.append(a)
+        j += 1
+    starts = starts or ["."]
+    return starts, starts + rest
+
+
 # ---------------------------------------------------------------- public API
 
 def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _depth: int = 0) -> list[Action]:
     env = dict(os.environ if env is None else env)
     if _depth == 0 and (PS_CMDLET_RE.search(command) or PS_HINT_RE.search(command)):  # PowerShell sent through a generic shell hook (e.g. Cursor on Windows)
         return classify_powershell(command, cwd, env)
+    command, functions = _extract_functions(command)
     pipes = _pipelines(command)
     if not pipes:
+        if functions and not command.strip(" ;\n"):
+            return [Action("shell.other", "defines shell functions")]
         return [Action("shell.unparsed", f"unparsable shell command: {command[:100]}")]
     actions: list[Action] = []
+    if re.search(r"(?:\$\(|`)[^)`]*\b(?:base64\s+(?:-d|--decode|-D)\b|base32\s+-d|xxd\s+-r|openssl\s+(?:enc\s+)?(?:-d\b|base64\s+-d))",
+                 command):
+        actions.append(Action("shell.decoded", "runs text that is decoded at run time, so SecondKey can't read it first"))
     for idx, (raw, op) in enumerate(pipes):
-        argv = _unwrap_runner(_unwrap(raw))
+        # NAME=value on its own (or `export NAME=value`) sets a variable for the rest of the line
+        words = raw[1:] if raw and raw[0] in ("export", "local", "declare", "readonly") else raw
+        if words and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) for w in words):
+            for w in words:
+                k, v = w.split("=", 1)
+                env[k] = _expand(v, env)
+            continue
+        argv = _unwrap_runner(_unwrap([w for w in raw if w not in SHELL_KEYWORDS_SET] if raw and raw[0] in SHELL_KEYWORDS_SET else raw))
         if not argv:
             continue
-        prog = os.path.basename(argv[0])
+        argv, hidden = _resolve_command_name(argv, env)
+        if hidden:
+            actions.append(Action("shell.obfuscated", f"can't tell which program runs: {hidden}"))
+            continue
+        prog = os.path.basename(argv[0].replace("\\", "/"))
+        if prog in functions and _depth < 4:
+            for a in classify_shell(_call_function(functions[prog], argv[1:]), cwd, env, _depth + 1):
+                a.summary = f"{prog}(): {a.summary}"
+                actions.append(a)
+            continue
         mig = _migration(argv, env)
         if mig:
             actions.append(mig)
@@ -518,14 +927,37 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
         if prog in SHELLS and prev_prog in ("curl", "wget"):
             actions.append(Action("shell.pipe_to_shell", f"{prev_prog} ... | {prog}"))
             continue
-        if prog in SHELLS and "-c" in argv and _depth < 3:
+        script_arg = next((a for a in argv[1:] if not a.startswith("-")), None)
+        if prog in SHELLS and idx and pipes[idx - 1][1] == "|" and "-c" not in argv and (not script_arg or argv[-1] == "-s"):
+            text, decoded, producer = _pipe_source(pipes, idx, cwd, env)
+            if text is None:
+                actions.append(Action("shell.pipe_unknown", f"{producer or 'output'} ... | {prog}: SecondKey can't see what will run"))
+            else:
+                if decoded:
+                    actions.append(Action("shell.decoded", f"decoded text piped into {prog}"))
+                for a in (classify_shell(text, cwd, env, _depth + 1) if _depth < 4 else []):
+                    a.summary = f"piped into {prog}: {a.summary}"
+                    actions.append(a)
+            continue
+        if prog in SHELLS and "-c" in argv and _depth < 4:
             inner = argv[argv.index("-c") + 1] if argv.index("-c") + 1 < len(argv) else ""
             actions.extend(classify_shell(inner, cwd, env, _depth + 1))
             continue
-        if prog.lower().removesuffix(".exe") in ("powershell", "pwsh") and _depth < 3:
+        if prog in SHELLS and script_arg:
+            actions.extend(_script_actions(_expand(script_arg, env), cwd, env, _depth, "sh"))
+            continue
+        if prog in ("source", ".") and len(argv) > 1:
+            actions.extend(_script_actions(_expand(argv[1], env), cwd, env, _depth, "sh"))
+            continue
+        if prog.lower().removesuffix(".exe") in ("powershell", "pwsh") and _depth < 4:
             actions.extend(classify_powershell(shlex.join(argv), cwd, env, _depth + 1))
             continue
-        if prog == "eval" and _depth < 3:
+        if prog.lower().removesuffix(".exe") == "cmd" and any(a.lower() in ("/c", "/k") for a in argv[1:]) and _depth < 4:
+            i = next(i for i, a in enumerate(argv) if a.lower() in ("/c", "/k"))
+            inner = " ".join(argv[i + 1:])
+            actions.extend(classify_shell(inner, cwd, env, _depth + 1))
+            continue
+        if prog == "eval" and _depth < 4:
             actions.extend(classify_shell(" ".join(argv[1:]), cwd, env, _depth + 1))
             continue
         if prog == "secondkey" or (prog.startswith("python") and argv[1:3] == ["-m", "secondkey"]):
@@ -556,40 +988,202 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
         if prog in ("printenv",) or (prog in ("env", "export", "set") and len(argv) == 1):
             actions.append(Action("secrets.env_dump", f"{prog} (prints environment variables)"))
             continue
-        if prog == "psql":
-            actions.extend(_psql(argv, cwd, env))
-        elif prog in ("mysql", "mariadb", "sqlite3", "duckdb"):
-            actions.extend(_generic_sql(prog, argv, env))
-        elif prog in ("dropdb", "dropuser"):
-            actions.append(Action("sql.drop_database", " ".join(argv)))
-        elif prog.lower() in ("del", "erase", "rd", "remove-item", "ri") or (prog == "rmdir" and any(a.lower() == "/s" for a in argv[1:])):
-            # Windows / PowerShell deletes: map their flags onto rm's
-            recursive = any(a.lower() in ("/s", "-recurse", "-r") for a in argv[1:])
-            targets = [a for a in argv[1:] if not a.startswith(("/", "-"))]
-            actions.extend(_rm(["rm"] + (["-r"] if recursive else []) + targets, cwd, env))
-        elif prog in ("rm", "unlink", "rmdir", "shred"):
-            actions.extend(_rm(argv if prog != "shred" else ["rm"] + argv[1:], cwd, env))
-        elif prog == "find" and ("-delete" in argv or "-exec" in argv and "rm" in argv):
-            actions.append(Action("fs.delete_recursive", "find ... -delete"))
-        elif prog == "git":
-            actions.extend(_git(argv, cwd, env))
-        elif prog in ("terraform", "tofu", "terragrunt"):
-            actions.extend(_terraform(argv, cwd, env))
-        elif prog in ("kubectl", "oc"):
-            actions.extend(_kubectl(argv, cwd, env))
-        elif prog == "helm":
-            actions.extend(_helm(argv))
-        elif prog in ("docker", "podman"):
-            actions.extend(_docker(argv))
-        elif prog in ("aws", "gcloud", "az", "gsutil", "doctl", "flyctl", "fly", "vercel", "heroku", "railway", "supabase", "neonctl"):
-            actions.extend(_cloud(prog, argv))
-        elif prog in ("mkfs", "dd", "fdisk", "parted", "wipefs", "shutdown", "reboot", "halt", "poweroff") or prog.startswith("mkfs."):
-            actions.append(Action("system.destructive", " ".join(argv)[:120]))
-        elif prog in ("chmod", "chown") and "-R" in argv and any(a in ("/", "~") for a in argv):
-            actions.append(Action("system.destructive", " ".join(argv)[:120]))
-        else:
-            actions.append(Action("shell.other", " ".join(argv)[:120]))
+        for path in _redirect_overwrites(argv[1:], cwd, env):
+            actions.append(Action("fs.overwrite", f"> {os.path.relpath(path, cwd)} replaces an existing file", "files",
+                                  {"paths": [path], "cwd": cwd}))
+        actions.extend(_classify_program(prog, argv, pipes, idx, cwd, env, _depth))
     return actions or [Action("shell.other", command[:120])]
+
+
+SHELL_KEYWORDS_SET = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}
+
+
+def _classify_program(prog: str, argv: list[str], pipes: list[tuple[list[str], str]], idx: int, cwd: str,
+                      env: dict[str, str], _depth: int) -> list[Action]:
+    from .scripts import BUILD_TEST, build_test_command, make_recipe, package_script_name, package_scripts
+    low = prog.lower().removesuffix(".exe").removesuffix(".cmd")
+    lang = _lang_of(prog)
+    # --- inline code and script files run by an interpreter
+    if lang:
+        flags = INLINE_FLAGS.get(lang, ())
+        for f in flags:
+            if f in argv[1:]:
+                k = argv.index(f)
+                code = argv[k + 1] if k + 1 < len(argv) else ""
+                return _code_actions(code, lang, cwd, env, _depth, f"{prog} {f}") or [Action("shell.other", f"{prog} {f} ...")]
+        if lang == "python" and "-m" in argv[1:]:
+            mod = argv[argv.index("-m") + 1] if argv.index("-m") + 1 < len(argv) else ""
+            if mod in ("pytest", "unittest", "nose2", "tox"):
+                return [Action("run.build_test", f"{prog} -m {mod}: taking a project restore point", "project", {"cwd": cwd})]
+            return [Action("shell.other", " ".join(argv)[:120])]
+        if low == "bun" and argv[1:2] and argv[1] in ("run", "test", "x") or low == "bun" and package_script_name(argv):
+            pass  # handled with the package runners below
+        else:
+            script = next((a for a in argv[1:] if not a.startswith("-")), None)
+            if script and _depth < 4:
+                return _script_actions(_expand(script, env), cwd, env, _depth, lang)
+            return [Action("shell.other", " ".join(argv)[:120])]
+    # --- npm / yarn / pnpm / bun scripts
+    script_name = package_script_name(argv)
+    if script_name is not None:
+        cmds = package_scripts(cwd, script_name)
+        acts: list[Action] = []
+        if cmds:
+            for c in cmds:
+                for a in (classify_shell(c, cwd, env, _depth + 1) if _depth < 4 else []):
+                    a.summary = f"{prog} run {script_name}: {a.summary}"
+                    acts.append(a)
+        elif low == "bun" and script_name and os.path.isfile(os.path.join(cwd, script_name)):
+            return _script_actions(script_name, cwd, env, _depth, "node")
+        if BUILD_TEST_SCRIPT.match(script_name):
+            acts.append(Action("run.build_test", f"{' '.join(argv)[:60]}: taking a project restore point", "project", {"cwd": cwd}))
+        return acts or [Action("shell.other", " ".join(argv)[:120])]
+    if low == "make" or low == "gmake" or low == "mingw32-make":
+        lines = make_recipe(cwd, argv)
+        acts = []
+        for line in lines or []:
+            for a in (classify_shell(line, cwd, env, _depth + 1) if _depth < 4 else []):
+                a.summary = f"make: {a.summary}"
+                acts.append(a)
+        targets = [a for a in argv[1:] if not a.startswith("-") and "=" not in a]
+        if lines is not None and (not targets or any(BUILD_TEST_SCRIPT.match(t) for t in targets)):
+            acts.append(Action("run.build_test", "make " + " ".join(targets) + ": taking a project restore point", "project", {"cwd": cwd}))
+        return acts or [Action("shell.other", " ".join(argv)[:120])]
+    if build_test_command(argv):
+        return [Action("run.build_test", " ".join(argv)[:100] + ": taking a project restore point", "project", {"cwd": cwd})]
+    # --- a local script or program run by path: ./clean.sh, scripts/reset.py, .\build.bat
+    if ("/" in argv[0] or "\\" in argv[0]) and not os.path.isabs(argv[0]) and not argv[0].startswith("~"):
+        return _script_actions(_expand(argv[0], env), cwd, env, _depth)
+    # --- programs with destructive modes
+    if prog == "psql":
+        return _psql(argv, cwd, env)
+    if prog in ("mysql", "mariadb", "sqlite3", "duckdb"):
+        return _generic_sql(prog, argv, env)
+    if prog in ("dropdb", "dropuser"):
+        return [Action("sql.drop_database", " ".join(argv))]
+    if low in ("vssadmin", "wbadmin") and any(a.lower() in ("delete", "resize") for a in argv[1:]) or \
+            low == "wmic" and "shadowcopy" in [a.lower() for a in argv[1:]] and "delete" in [a.lower() for a in argv[1:]] or \
+            low == "tmutil" and any(a.lower() in ("delete", "deletelocalsnapshots", "thinlocalsnapshots", "deleteinprogress")
+                                    for a in argv[1:]) or \
+            low in ("trash-empty",) or low == "gio" and argv[1:2] == ["trash"] and "--empty" in argv:
+        return [Action("backup.destroy", " ".join(argv)[:120] + " (deletes backups, snapshots or the trash)")]
+    if low in ("del", "erase", "rd", "remove-item", "ri") or (low == "rmdir" and any(a.lower() == "/s" for a in argv[1:])):
+        # Windows / PowerShell deletes: map their flags onto rm's
+        recursive = any(a.lower() in ("/s", "-recurse", "-r") for a in argv[1:])
+        targets = [a for a in argv[1:] if not a.startswith(("/", "-")) or re.match(r"^/[A-Za-z]{2,}", a) and os.sep == "/" and False]
+        if low in ("del", "erase") and recursive and any(c in t for t in targets for c in "*?"):
+            pats = [_expand_win(t, env) for t in targets]
+            if any(UNRESOLVED_VAR.search(t) for t in pats):
+                return _rm(["rm", "-r"] + pats, cwd, env)
+            return [Action("fs.delete_recursive", f"{prog} /s " + " ".join(pats), "files",
+                           {"glob": pats[0], "recursive": True, "cwd": cwd, "root": cwd})]
+        return _rm(["rm"] + (["-r"] if recursive else []) + ["--"] + targets, cwd, env)
+    if prog in ("rm", "unlink", "rmdir", "shred"):
+        return _rm(argv if prog != "shred" else ["rm"] + argv[1:], cwd, env)
+    if low in ("rimraf", "del-cli", "trash", "trash-put"):
+        return _rm(["rm", "-r", "--"] + [a for a in argv[1:] if not a.startswith("-")], cwd, env)
+    if low == "shx" and len(argv) > 1:
+        return _classify_program(argv[1], argv[1:], pipes, idx, cwd, env, _depth)
+    if prog == "find" and ("-delete" in argv or any(a in ("-exec", "-execdir", "-ok") for a in argv) and
+                           any(os.path.basename(a) in DELETE_PROGS for a in argv)):
+        starts, fargv = _find_target(argv, cwd)
+        resolved = [os.path.normpath(os.path.join(cwd, _expand(s, env))) for s in starts]
+        if any(is_system_dir(p) for p in resolved):
+            return [Action("fs.delete_critical", f"find {' '.join(starts)} ... -delete (starts at a system or home folder)")]
+        return [Action("fs.delete_recursive", f"find {' '.join(starts)} ... -delete", "files", {"find": fargv, "cwd": cwd})]
+    if prog == "xargs":
+        k, args = 1, argv[1:]
+        while args and args[0].startswith("-"):
+            args = args[2:] if args[0] in XARGS_VALUE_FLAGS else args[1:]
+        if args and os.path.basename(args[0]) in DELETE_PROGS:
+            prev = _unwrap(pipes[idx - 1][0]) if idx and pipes[idx - 1][1] == "|" else []
+            if prev and os.path.basename(prev[0]) == "find":
+                starts, fargv = _find_target(prev, cwd)
+                return [Action("fs.delete_recursive", f"find {' '.join(starts)} | xargs {' '.join(args)[:40]}", "files",
+                               {"find": fargv, "cwd": cwd})]
+            return [Action("fs.delete_recursive", f"xargs {' '.join(args)[:60]} (targets come from input)", "project", {"cwd": cwd})]
+        if args and _depth < 4:
+            return classify_shell(shlex.join(args), cwd, env, _depth + 1)
+        return [Action("shell.other", " ".join(argv)[:120])]
+    if prog == "ssh":
+        args, k = argv[1:], 0
+        while k < len(args) and args[k].startswith("-"):
+            k += 2 if args[k] in SSH_VALUE_FLAGS else 1
+        host, remote = (args[k], args[k + 1:]) if k < len(args) else ("", [])
+        if not remote or _depth >= 4:
+            return [Action("shell.other", f"ssh {host}")]
+        acts = []
+        for a in classify_shell(" ".join(remote), cwd, {}, _depth + 1):
+            cat = "remote.delete" if a.category in ("fs.delete", "fs.overwrite", "run.build_test", "run.unread") else a.category
+            acts.append(Action(cat, f"on {host}: {a.summary}"))
+        return acts
+    if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in argv[1:]):
+        pos = [a for a in argv[1:] if not a.startswith("-")]
+        dest = pos[-1] if pos else ""
+        local = dest and ":" not in dest.split("/", 1)[0]
+        path = os.path.normpath(os.path.join(cwd, _expand(dest, env))) if local else None
+        if path and (is_system_dir(path) or _key(path) == _key(cwd) and False):
+            return [Action("fs.delete_critical", f"rsync --delete into {dest} (a system or home folder)")]
+        return [Action("fs.sync_delete", f"rsync --delete into {dest or '?'}", "files" if path else None,
+                       {"paths": [path] if path else [], "cwd": cwd})]
+    if prog in SYSTEM_LINK_PROGS:
+        pos = [a for a in argv[1:] if not a.startswith(("-", "/"))] if low == "mklink" else [a for a in argv[1:] if not a.startswith("-")]
+        target = (pos[1] if low == "mklink" and len(pos) > 1 else pos[0]) if pos else ""
+        full = os.path.normpath(os.path.join(cwd, _expand(target, env))) if target else ""
+        if target and (is_system_dir(target) or is_system_dir(full) or _is_ancestor(full, cwd)):
+            return [Action("fs.link_system", f"{prog} creates a link to {target}; deleting through it could wipe that folder")]
+        return [Action("shell.other", " ".join(argv)[:120])]
+    if prog == "truncate":
+        files = [os.path.normpath(os.path.join(cwd, _expand(a, env))) for a in argv[1:]
+                 if not a.startswith("-") and not re.fullmatch(r"[+<>/%-]?\d+[KMGkmg]?", a)]
+        files = [f for f in files if os.path.isfile(f)]
+        return [Action("fs.overwrite", "truncate " + " ".join(os.path.basename(f) for f in files), "files",
+                       {"paths": files, "cwd": cwd})] if files else [Action("shell.other", " ".join(argv)[:120])]
+    if prog in ("sed", "perl") and any(a == "-i" or a.startswith(("-i", "--in-place")) or re.fullmatch(r"-p?i\S*", a) for a in argv[1:]):
+        pos = [a for a in argv[1:] if not a.startswith("-")]
+        files = [os.path.normpath(os.path.join(cwd, _expand(a, env))) for a in pos[1:]]
+        files = [f for f in files if os.path.isfile(f)]
+        if files:
+            return [Action("fs.overwrite", f"{prog} -i edits " + " ".join(os.path.basename(f) for f in files[:4]), "files",
+                           {"paths": files, "cwd": cwd})]
+        return [Action("shell.other", " ".join(argv)[:120])]
+    if prog in ("mv", "cp") and len([a for a in argv[1:] if not a.startswith("-")]) >= 2:
+        pos = [a for a in argv[1:] if not a.startswith("-")]
+        dest = os.path.normpath(os.path.join(cwd, _expand(pos[-1], env)))
+        if os.path.isfile(dest):
+            return [Action("fs.overwrite", f"{prog} replaces {os.path.basename(dest)}", "files", {"paths": [dest], "cwd": cwd})]
+        return [Action("shell.other", " ".join(argv)[:120])]
+    if prog == "gh":
+        words = [a for a in argv[1:] if not a.startswith("-")]
+        method = (_opt_value(argv[1:], ("-X",), ("--method",)) or [""])[-1].upper()
+        if words[:2] == ["repo", "delete"]:
+            return [Action("vcs.repo_delete", "gh " + " ".join(argv[1:])[:100])]
+        if words[:1] == ["api"] and method == "DELETE" or len(words) > 1 and words[1] == "delete":
+            return [Action("api.delete", "gh " + " ".join(argv[1:])[:100])]
+        return [Action("shell.other", "gh " + " ".join(words[:2]))]
+    if prog in ("curl", "wget", "http", "https", "xh"):
+        method = (_opt_value(argv[1:], ("-X",), ("--request", "--method")) or [""])[-1].upper()
+        if method == "DELETE" or prog in ("http", "https", "xh") and any(a.upper() == "DELETE" for a in argv[1:3]):
+            return [Action("api.delete", f"{prog} DELETE " + " ".join(a for a in argv[1:] if "://" in a)[:100])]
+        return [Action("shell.other", " ".join(argv)[:120])]
+    if prog == "git":
+        return _git(argv, cwd, env)
+    if prog in ("terraform", "tofu", "terragrunt"):
+        return _terraform(argv, cwd, env)
+    if prog in ("kubectl", "oc"):
+        return _kubectl(argv, cwd, env)
+    if prog == "helm":
+        return _helm(argv)
+    if prog in ("docker", "podman", "docker-compose", "podman-compose"):
+        return _docker(argv, cwd, env)
+    if prog in ("aws", "gcloud", "az", "gsutil", "doctl", "flyctl", "fly", "vercel", "heroku", "railway", "supabase", "neonctl"):
+        return _cloud(prog, argv)
+    if prog in ("mkfs", "dd", "fdisk", "parted", "wipefs", "shutdown", "reboot", "halt", "poweroff", "diskpart", "format") \
+            or prog.startswith("mkfs."):
+        return [Action("system.destructive", " ".join(argv)[:120])]
+    if prog in ("chmod", "chown") and "-R" in argv and any(a in ("/", "~") for a in argv):
+        return [Action("system.destructive", " ".join(argv)[:120])]
+    return [Action("shell.other", " ".join(argv)[:120])]
 
 
 # ---------------------------------------------------------------- PowerShell
@@ -743,8 +1337,13 @@ def classify_powershell(command: str, cwd: str, env: dict[str, str] | None = Non
             continue
         if name in PS_SHELLS and _depth < 3:
             inner = _ps_inner_command(args)
-            actions.extend(classify_powershell(inner, cwd, env, _depth + 1) if inner
-                           else [Action("shell.other", " ".join(argv)[:120])])
+            script = next((args[k + 1] for k, a in enumerate(args) if _ps_is_param(a, "-file") and k + 1 < len(args)), None)
+            if inner:
+                actions.extend(classify_powershell(inner, cwd, env, _depth + 1))
+            elif script:
+                actions.extend(_script_actions(script.replace("\\", "/") if os.name != "nt" else script, cwd, env, _depth, "powershell"))
+            else:
+                actions.append(Action("shell.other", " ".join(argv)[:120]))
             continue
         if name == "cmd" and any(a in ("/c", "/k") for a in low) and _depth < 3:
             i = next(i for i, a in enumerate(low) if a in ("/c", "/k"))
@@ -766,15 +1365,28 @@ def classify_powershell(command: str, cwd: str, env: dict[str, str] | None = Non
         if name in PS_READ and any(is_secret_path(p) for p in (paths[:-1] if name in ("copy-item", "cp", "copy", "cpi") and len(paths) > 1 else paths)):
             actions.append(Action("secrets.read", f"{argv[0]} reads a secret file: " + " ".join(args)[:100]))
             continue
-        if name in PS_SYSTEM or (name in ("vssadmin", "wbadmin") and "delete" in low):
+        if name == "clear-recyclebin" or (name in ("vssadmin", "wbadmin") and ("delete" in low or "resize" in low)) or \
+                (name == "wmic" and "shadowcopy" in low and "delete" in low):
+            actions.append(Action("backup.destroy", " ".join(argv)[:120] + " (deletes backups, shadow copies or the Recycle Bin)"))
+            continue
+        if name in PS_SYSTEM:
             actions.append(Action("system.destructive", " ".join(argv)[:120]))
+            continue
+        if name in ("new-item", "ni") and any(re.fullmatch(r"(?i)symboliclink|junction|hardlink", a) for a in args):
+            tgt = next((args[k + 1] for k, a in enumerate(args) if _ps_is_param(a, "-target", "-value") and k + 1 < len(args)), "")
+            tfull = os.path.normpath(os.path.join(cwd, tgt.replace("\\", "/") if os.name != "nt" else tgt)) if tgt else ""
+            if tgt and (is_system_dir(tgt) or is_system_dir(tfull) or _is_ancestor(tfull, cwd)):
+                actions.append(Action("fs.link_system", f"{argv[0]} creates a link to {tgt}; deleting through it could wipe that folder"))
+            else:
+                actions.append(Action("shell.other", " ".join(argv)[:120]))
             continue
         if name in PS_DELETE:
             if any(re.match(r"(?i)^(hk[a-z]{2,3}:|registry::)", p) for p in paths):
                 actions.append(Action("system.destructive", f"{argv[0]} on the registry: " + " ".join(paths)[:90]))
                 continue
-            recursive = any(_ps_is_param(a, "-recurse") for a in args if a.startswith("-")) or name in ("rd", "rmdir") \
-                and "/s" in low
+            if name in ("del", "erase", "rd", "rmdir"):  # cmd-style switches like /f /q /s are not paths
+                paths = [p for p in paths if not re.fullmatch(r"/[A-Za-z](:\S*)?", p)]
+            recursive = any(_ps_is_param(a, "-recurse") for a in args if a.startswith("-")) or "/s" in low
             if not paths and prev and _ps_name(prev[0]) in PS_LISTERS:  # Get-ChildItem x -Recurse | Remove-Item
                 paths = _ps_targets(prev[1:]) or ["."]
                 recursive = True  # it deletes whatever the listing returns, so treat it as a recursive delete
@@ -789,6 +1401,10 @@ def classify_powershell(command: str, cwd: str, env: dict[str, str] | None = Non
             continue
         if name in PS_PURE_READ or re.match(r"^[a-z]+-[a-z]+$", name):  # other cmdlets: not destructive on their own
             actions.append(Action("shell.other", " ".join(argv)[:120]))
+            continue
+        if ("/" in argv[0] or "\\" in argv[0]) and not re.match(r"^([A-Za-z]:|[\\/])", argv[0]):
+            local = argv[0].replace("\\", "/") if os.name != "nt" else argv[0]
+            actions.extend(_script_actions(local, cwd, env, _depth, "powershell" if name.endswith(".ps1") else None))
             continue
         # external programs (git, psql, terraform, kubectl, docker, ...) work the same as in Bash
         actions.extend(classify_shell(shlex.join([name] + args), cwd, env, _depth + 1))
