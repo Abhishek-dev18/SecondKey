@@ -1,6 +1,7 @@
 """0.4.2: the preview before an undo, and uninstall."""
 from __future__ import annotations
 
+import gc
 import json
 import os
 from pathlib import Path
@@ -212,6 +213,7 @@ def test_purge_deletes_only_secondkeys_files(project, capsys):
     assert "refs/secondkey" in git(project, "for-each-ref")
     (home() / "mine.txt").write_text("not SecondKey's")
     capsys.readouterr()
+    gc.collect()  # the calls above ran in this process; Windows can't delete a database that is still open
     assert cli(["-C", str(project), "uninstall", "--purge", "--yes"]) == 1
     assert "mine.txt" in capsys.readouterr().out
     assert os.listdir(home()) == ["mine.txt"]
