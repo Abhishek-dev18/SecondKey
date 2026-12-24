@@ -27,6 +27,7 @@ from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
 from ..util import human_size, run, snapshot_root
+from .changes import Change, compare
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
 
 HEAVY_DIRS = {".git", "node_modules", ".venv", "venv", "env", "__pycache__", "target", ".tox", ".nox", ".mypy_cache",
@@ -153,6 +154,17 @@ class ProjectProvider(Provider):
                 (f", HEAD {head[:8]})" if head else ")")
         return label, {"root": root, "head": head, "files": len(rels), "bytes": total,
                        "reason": action.summary[:120]}
+
+    def changes(self, snap: Snapshot) -> list[Change] | None:
+        root, head = snap.meta["root"], snap.meta.get("head")
+        out = compare(Path(snap.path) / "project.tar.gz", lambda n: os.path.join(root, *n.split("/")))
+        if head and _git_root(root):
+            seen = {c.path for c in out}
+            for p in _git(root, "ls-tree", "-r", "-z", "--name-only", head, check=False).split("\0"):
+                full = os.path.join(root, *p.split("/"))
+                if p and full not in seen and not os.path.lexists(full):
+                    out.append(Change("add", full, note=f"from commit {head[:8]}"))
+        return out
 
     def describe_restore(self, snap: Snapshot, mode: str | None = None) -> list[str]:
         m = snap.meta

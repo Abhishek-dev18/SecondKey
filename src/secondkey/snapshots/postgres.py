@@ -224,10 +224,16 @@ class PostgresProvider(Provider):
         lines = []
         for tb in m["tables"]:
             n = m["counts"][tb]
+            current = ""
+            if present[tb]:
+                try:
+                    current = f" (it has {_count(m['conn'], tb):,} now)"
+                except Exception:  # a count is only a courtesy here
+                    pass
             if chosen == "data":
-                lines.append(f"{tb}: put back the {n:,} saved rows by primary key (changed rows reverted, deleted rows re-inserted)")
+                lines.append(f"{tb}: put back the {n:,} saved rows by primary key (changed rows reverted, deleted rows re-inserted){current}")
             elif present[tb]:
-                lines.append(f"{tb}: drop the current table and recreate it with {n:,} rows")
+                lines.append(f"{tb}: drop the current table and recreate it with {n:,} rows{current}")
             else:
                 lines.append(f"{tb}: recreate the table with {n:,} rows, indexes and constraints")
         for fk in m.get("fks") or []:

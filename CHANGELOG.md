@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.2
+
+- **`secondkey uninstall`** removes the Claude Code and Cursor hooks from every project SecondKey knows about, keeps your
+  other settings, then looks again and lists anything left. `--here` does one project, `--dry-run` only shows the plan,
+  `--purge` also deletes restore points, the audit log and policy files.
+- **`secondkey undo` shows what will change first:** files that come back, files you changed since, and a diff.
+  `--diff` shows all of it, and `--dry-run --diff` looks without touching anything. Secret files are listed without
+  their contents. For Postgres it shows how many rows each table has now.
+- **Undo no longer deletes newer files.** `undo --force` on a folder used to replace the whole folder, losing files
+  created after the snapshot. It now puts the saved files back and leaves newer ones alone.
+- Undo only stops when a file really changed. A folder that exists again with the same contents is no longer a conflict,
+  and when you're asked to confirm, saying yes to the overwrite you were shown is enough (`--yes` still needs `--force`).
+- README: how SecondKey is different.
+
 ## 0.4.1
 
 The test suite now runs on Windows and macOS as well as Linux. macOS passed as it was; Windows did not.

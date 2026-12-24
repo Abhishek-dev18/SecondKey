@@ -13,6 +13,7 @@ from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
 from ..util import human_size, rel, run, to_native, unix_find
+from .changes import Change, compare, overwrites
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
 
 
@@ -50,11 +51,53 @@ def archive(paths: list[str], dest: Path) -> list[dict[str, Any]]:
     return entries
 
 
+def _locator(entries: list[dict[str, Any]]):
+    tops = {str(e["i"]): e["path"] for e in entries}
+
+    def locate(name: str) -> str:
+        top, _, rest = name.partition("/")
+        return os.path.join(tops[top], *rest.split("/")) if rest else tops[top]
+    return locate
+
+
+def pending_changes(snap_path: str, entries: list[dict[str, Any]]) -> list[Change]:
+    return compare(Path(snap_path) / "files.tar.gz", _locator(entries))
+
+
+def _remove(path: str) -> None:
+    if not os.path.islink(path):
+        os.chmod(path, 0o600)  # Windows won't delete read-only files
+    os.remove(path)
+
+
+def _merge(src: str, dst: str) -> None:
+    """Move src over dst. Anything in dst that src doesn't have is left alone."""
+    if os.path.isdir(src) and not os.path.islink(src):
+        if os.path.lexists(dst) and (os.path.islink(dst) or not os.path.isdir(dst)):
+            _remove(dst)
+        if not os.path.lexists(dst):
+            os.makedirs(os.path.dirname(dst) or "/", exist_ok=True)
+            shutil.move(src, dst)
+            return
+        for name in os.listdir(src):
+            _merge(os.path.join(src, name), os.path.join(dst, name))
+        return
+    if os.path.lexists(dst):
+        _remove(dst)
+    os.makedirs(os.path.dirname(dst) or "/", exist_ok=True)
+    shutil.move(src, dst)
+
+
 def unarchive(snap_path: str, entries: list[dict[str, Any]], force: bool) -> list[str]:
-    conflicts = [e["path"] for e in entries if os.path.lexists(e["path"])]
-    if conflicts and not force:
-        raise RestoreError("these paths exist again, so restoring would overwrite them: "
-                           + ", ".join(conflicts[:5]) + (" ..." if len(conflicts) > 5 else "")
+    """Put saved paths back. Files created since are kept; files changed since need force."""
+    changed = overwrites(pending_changes(snap_path, entries))
+    blocked = [c.path for c in changed if os.path.isdir(c.path) and not os.path.islink(c.path)]
+    if blocked:
+        raise RestoreError(f"a folder is now where a file was: {blocked[0]}. Move it away and try again.")
+    if changed and not force:
+        names = [c.path for c in changed]
+        raise RestoreError("these paths changed since the snapshot, so restoring would overwrite them: "
+                           + ", ".join(names[:5]) + (" ..." if len(names) > 5 else "")
                            + ". Move them away or re-run with --force.")
     done = []
     with tempfile.TemporaryDirectory(prefix="secondkey-restore-") as tmp, \
@@ -64,15 +107,8 @@ def unarchive(snap_path: str, entries: list[dict[str, Any]], force: bool) -> lis
         except TypeError:  # pragma: no cover - older Python
             tar.extractall(tmp)
         for e in entries:
-            src, dst = os.path.join(tmp, str(e["i"])), e["path"]
-            if os.path.lexists(dst):
-                if os.path.isdir(dst) and not os.path.islink(dst):
-                    shutil.rmtree(dst)
-                else:
-                    os.remove(dst)
-            os.makedirs(os.path.dirname(dst) or "/", exist_ok=True)
-            shutil.move(src, dst)
-            done.append(dst)
+            _merge(os.path.join(tmp, str(e["i"])), e["path"])
+            done.append(e["path"])
     return done
 
 
@@ -111,6 +147,10 @@ def _matches(target: dict[str, Any]) -> list[str]:
 
 class FilesProvider(Provider):
     name = "files"
+    confirm_overwrites = True
+
+    def changes(self, snap: Snapshot) -> list[Change] | None:
+        return pending_changes(snap.path, snap.meta["entries"])
 
     def plan(self, action: Action, policy: Policy) -> list[str]:
         paths = _matches(action.target)

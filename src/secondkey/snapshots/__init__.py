@@ -157,5 +157,13 @@ def describe(snap: Snapshot, mode: str | None = None) -> list[str]:
     return PROVIDERS[snap.provider].describe_restore(snap, mode)
 
 
+def changes(snap: Snapshot):
+    return PROVIDERS[snap.provider].changes(snap)
+
+
+def diff_text(snap: Snapshot) -> list[str]:
+    return PROVIDERS[snap.provider].diff_text(snap)
+
+
 def restore(snap: Snapshot, mode: str | None = None, force: bool = False) -> list[str]:
     return PROVIDERS[snap.provider].restore(snap, mode, force)

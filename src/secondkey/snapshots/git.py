@@ -7,12 +7,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..classify import Action
+from ..classify import Action, is_secret_path
 from ..policy import Policy
 from ..store import Snapshot
 from ..util import CommandError, run
+from .changes import Change, printable
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
-from .files import archive, measure, unarchive
+from .files import archive, measure, unarchive, pending_changes
 
 
 def git(repo: str, *args: str, check: bool = True) -> str:
@@ -77,6 +78,32 @@ def _clean_candidates(repo: str, target: dict[str, Any]) -> list[str]:
 
 class GitProvider(Provider):
     name = "git"
+
+    def changes(self, snap: Snapshot) -> list[Change] | None:
+        if snap.meta["category"] != "git.clean":
+            return None
+        return pending_changes(snap.path, snap.meta["entries"])
+
+    def diff_text(self, snap: Snapshot) -> list[str]:
+        """For reset, checkout and friends: from the working tree now to what the undo leaves."""
+        m = snap.meta
+        if m["category"] in ("git.clean", "git.force_push", "git.delete_remote_branch", "git.branch_delete") or not m.get("head"):
+            return []
+        target = m.get("worktree") or m["head"]
+        text = git(m["repo"], "-c", "core.quotePath=false", "diff", "-R", "--no-color", "--no-ext-diff", "--no-textconv", target)
+        out: list[str] = []
+        hide = False
+        for line in text.split("\n"):
+            if line.startswith("diff --git "):
+                hide = is_secret_path(line.rsplit(" b/", 1)[-1].strip('"')) or is_secret_path(line.rsplit(" a/", 1)[-1].strip('"'))
+                out.append(printable(line))
+                if hide:
+                    out.append("(contents hidden: this looks like a secrets file)")
+            elif not hide:
+                out.append(printable(line))
+        while out and not out[-1]:
+            out.pop()
+        return out
 
     def plan(self, action: Action, policy: Policy) -> list[str]:
         t, cat = action.target, action.category
@@ -166,6 +193,10 @@ class GitProvider(Provider):
             lines.append("re-apply the uncommitted changes saved before the command")
         if m.get("stashes"):
             lines.append(f"re-store any of the {len(m['stashes'])} saved stash entries that are missing")
+        later = git(m["repo"], "log", "--oneline", "-n", "6", f"{m['head']}..HEAD", check=False).splitlines() if m["head"] else []
+        if later:
+            lines.append("take these newer commits off the branch: " + "; ".join(printable(x) for x in later[:5])
+                         + (" ..." if len(later) > 5 else ""))
         lines.append("your current uncommitted changes are saved first, so this is itself undoable")
         return lines
 
