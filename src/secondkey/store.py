@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator
@@ -42,6 +44,10 @@ CREATE TABLE IF NOT EXISTS snapshots (
   status TEXT NOT NULL DEFAULT 'ok', -- ok | restored | failed
   restored_at REAL,
   restored_by TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_writes (  -- files the agent created or edited (Write/Edit tools)
+  path TEXT PRIMARY KEY,
+  ts REAL NOT NULL
 );
 """
 
@@ -206,6 +212,17 @@ class Store:
         """Snapshots whose files still exist on disk, oldest first."""
         return [self._snap(r) for r in self.db.execute(
             "SELECT * FROM snapshots WHERE status IN ('ok', 'restored', 'unused') ORDER BY created")]
+
+    def record_write(self, path: str) -> None:
+        with self.tx() as db:
+            db.execute("INSERT INTO agent_writes(path, ts) VALUES(?, ?) ON CONFLICT(path) DO UPDATE SET ts=excluded.ts",
+                       (os.path.normcase(os.path.abspath(path)), time.time()))
+            db.execute("DELETE FROM agent_writes WHERE ts < ?", (time.time() - 7 * 86400,))
+
+    def written_recently(self, path: str, within: float = 86400) -> bool:
+        row = self.db.execute("SELECT ts FROM agent_writes WHERE path=?",
+                              (os.path.normcase(os.path.abspath(path)),)).fetchone()
+        return bool(row) and time.time() - row[0] <= within
 
     def mark_restored(self, sid: str, by: str) -> None:
         self.db.execute("UPDATE snapshots SET status='restored', restored_at=?, restored_by=? WHERE id=?", (now(), by, sid))

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.4.0
+
+Gaps found in real agent incidents, closed.
+
+- **Scripts are read before they run.** `bash clean.sh`, `./x.sh`, `source x.sh`, `python x.py`, `node x.js`, Ruby,
+  Perl and `.ps1` files are read from disk, and each command or delete inside is judged like the same thing typed
+  directly. `npm/yarn/pnpm/bun run X` looks the script up in `package.json` (with pre/post scripts and nested
+  `npm run`); `make X` reads the Makefile recipe and its prerequisites without running anything.
+- **Project restore points** before tests, builds, clean targets and scripts SecondKey can't read (`cargo test`,
+  `pytest`, `npm test`, `make clean`, Gradle, Maven, `dotnet`, a compiled `./tool`). In a git repo it saves only
+  changed and untracked files plus the HEAD commit, and reuses the last one while nothing changes. `undo` puts back
+  missing files and keeps files you edited since, unless `--force`.
+- **Scripts the agent wrote** (via Write/Edit in the last 24 hours) are held when they delete or overwrite files.
+- **Disguised commands:** `/bin/r[m]`, `$(echo rm)`, `` `echo rm` ``, `$CMD`, base64/hex/reversed text piped into a
+  shell (decoded and judged), unknown output piped into a shell, and decoding inside `$(...)`.
+- **Shell functions:** `f(){ ...; }; f args` is judged by its body, with the arguments filled in.
+- **Variables:** `H=...; rm -rf $H` resolves `H`; a delete whose target is an unset `$VAR` or `%VAR%` is held
+  instead of guessed (an empty variable is how `rm -rf "$DIR/"` becomes `rm -rf /`).
+- **Inline code:** `python -c`, `node -e`, `ruby -e`, `perl -e` deletes (`shutil.rmtree`, `fs.rmSync`,
+  `FileUtils.rm_rf` ...) and shell commands inside `os.system` / `subprocess` / `execSync`.
+- **New categories:** `backup.destroy` (deny: `Clear-RecycleBin`, `vssadmin delete shadows`, `wmic shadowcopy
+  delete`, `tmutil deletelocalsnapshots`, emptying the trash), `fs.link_system` (links/junctions to `/`, `~`,
+  `/Users`, `C:\`), `git.worktree_remove`, `fs.sync_delete` (`rsync --delete`), `api.delete` (`curl -X DELETE`,
+  `gh api -X DELETE`), `vcs.repo_delete` (`gh repo delete`), `remote.delete` (`ssh host rm ...`), `fs.overwrite`
+  (`> file`, `truncate`, `sed -i`, `mv`/`cp` onto an existing file; snapshot, then allow).
+- **Safer deletes:** deleting the project folder, a parent of it or a system folder is denied; so is any delete when
+  the working folder itself is a system folder; recursive deletes of a folder containing a link to a system or home
+  folder are denied; `find / -delete` is denied.
+- **Better snapshots:** `find ... -delete` and `find | xargs rm` save only the files `find` matches; `del /s *.log`
+  saves the matching files; `docker compose down -v` archives the volumes named in the compose file;
+  `git worktree remove` saves the worktree folder, ignored files included.
+- `git restore --worktree --staged` is now treated as discarding changes; `cmd /c ...` is looked inside from Bash.
+- Hold messages now include a plain-English summary next to the category.
+- Policy files written before 0.4 get the built-in rules for the new categories (unless they mention them).
+  New policies are `version: 2`.
+
 ## 0.3.0
 
 - **PowerShell support.** Claude Code's PowerShell tool on Windows, and PowerShell sent through Cursor or Git Bash, is

@@ -19,10 +19,12 @@ from .git import GitProvider
 from .k8s import K8sProvider
 from .mysql import MySQLProvider
 from .postgres import PostgresProvider
+from .project import ProjectProvider
 from .terraform import TerraformProvider
 
 PROVIDERS: dict[str, Provider] = {p.name: p for p in (FilesProvider(), GitProvider(), PostgresProvider(), MySQLProvider(),
-                                                         K8sProvider(), TerraformProvider(), AWSProvider(), DockerProvider())}
+                                                         K8sProvider(), TerraformProvider(), AWSProvider(), DockerProvider(),
+                                                         ProjectProvider())}
 
 __all__ = ["PROVIDERS", "Provider", "RestoreError", "SnapshotUnavailable", "NothingToProtect", "plan", "prune", "dir_size", "take_all", "restore"]
 
@@ -31,6 +33,8 @@ def plan(actions: list[Action], policy: Policy) -> tuple[list[str], list[str]]:
     """Return (impact lines, problems) for the actions that will be snapshotted."""
     impact, problems = [], []
     for a in actions:
+        if a.target.get("marker"):
+            continue
         prov = PROVIDERS.get(a.provider or "")
         if not prov:
             problems.append(f"{a.summary}: no automatic snapshot for {a.category}")
@@ -54,6 +58,8 @@ def take_all(actions: list[Action], request_id: str | None, policy: Policy,
     """
     snaps, skipped, failures = [], [], []
     for a in actions:
+        if a.target.get("marker"):
+            continue
         prov = PROVIDERS.get(a.provider or "")
         if not prov:
             skipped.append(f"{a.summary}: no automatic snapshot for {a.category}")

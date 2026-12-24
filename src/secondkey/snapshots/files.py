@@ -12,7 +12,7 @@ from typing import Any
 from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
-from ..util import human_size
+from ..util import human_size, run
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
 
 
@@ -76,11 +76,36 @@ def unarchive(snap_path: str, entries: list[dict[str, Any]], force: bool) -> lis
     return done
 
 
+def _matches(target: dict[str, Any]) -> list[str]:
+    """Paths to save: listed ones, plus what a `find ... -delete` or `del /s <pattern>` would hit."""
+    paths = list(target.get("paths") or [])
+    if target.get("find"):
+        argv = list(target["find"])
+        try:
+            out = run(["find", *argv, "-print0"], check=False, timeout=60, cwd=target.get("cwd"))
+            paths.extend(os.path.join(target.get("cwd") or "", p) if not os.path.isabs(p) else p
+                         for p in out.stdout.split("\0") if p)
+        except Exception as e:
+            raise SnapshotUnavailable(f"couldn't list what find would delete: {e}") from e
+    if target.get("glob"):
+        import glob as _glob
+        root = target.get("root") or target.get("cwd") or os.getcwd()
+        pattern = os.path.join(root, "**", target["glob"]) if target.get("recursive") else os.path.join(root, target["glob"])
+        paths.extend(_glob.glob(pattern, recursive=bool(target.get("recursive"))))
+    # drop entries already covered by a parent in the list
+    norm = sorted({os.path.normpath(p) for p in paths})
+    out_paths: list[str] = []
+    for p in norm:
+        if not any(p.startswith(q.rstrip(os.sep) + os.sep) for q in out_paths):
+            out_paths.append(p)
+    return out_paths
+
+
 class FilesProvider(Provider):
     name = "files"
 
     def plan(self, action: Action, policy: Policy) -> list[str]:
-        paths = action.target.get("paths") or []
+        paths = _matches(action.target)
         total, count, existing = measure(paths)
         if not existing:
             raise NothingToProtect("none of the paths exist")
@@ -89,7 +114,7 @@ class FilesProvider(Provider):
         return [f"{count} file{'s' if count != 1 else ''}, {human_size(total)} in {len(existing)} path{'s' if len(existing) != 1 else ''}"]
 
     def take(self, action: Action, dest: Path, policy: Policy) -> tuple[str, dict[str, Any]]:
-        paths = action.target.get("paths") or []
+        paths = _matches(action.target)
         total, count, existing = measure(paths)
         if not existing:
             raise NothingToProtect("none of the paths exist")

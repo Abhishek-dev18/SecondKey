@@ -10,7 +10,7 @@ def cats(cmd, cwd="/tmp", env=None):
 
 @pytest.mark.parametrize("cmd,expected", [
     ("ls -la", ["shell.other"]),
-    ("npm test && git commit -m 'x'", ["shell.other", "git.write"]),
+    ("npm test && git commit -m 'x'", ["run.build_test", "git.write"]),
     ("rm notes.txt", ["fs.delete"]),
     ("rm -rf build", ["fs.delete_recursive"]),
     ("rm -r -f build", ["fs.delete_recursive"]),

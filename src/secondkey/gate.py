@@ -68,12 +68,38 @@ def _undo_hint(snaps: list[Snapshot]) -> str:
     return f" Restore point{'s' if len(snaps) > 1 else ''} saved: {ids} (undo with `secondkey undo {snaps[0].id}`)."
 
 
+def _mark_agent_scripts(tool: str, tool_input: dict[str, Any], cwd: str, actions: list[Action],
+                        store: Store) -> list[Action]:
+    """Remember files the agent writes; hold a run of one of them when it deletes files.
+
+    Agents often write a cleanup script and run it straight away. A single-file
+    delete inside it would normally just get a snapshot; coming from a script the
+    agent wrote itself, it waits for a human.
+    """
+    try:
+        if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            p = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+            if p:
+                store.record_write(p if os.path.isabs(p) else os.path.join(cwd, p))
+            return actions
+        scripts = {a.target.get("script") for a in actions
+                   if a.target.get("script") and a.category.startswith(("fs.delete", "fs.overwrite", "fs.sync_delete"))}
+        extra = [Action("script.agent_written", f"runs {os.path.basename(s)}, which the agent wrote or edited "
+                                                "in the last 24 hours and which deletes or overwrites files",
+                        None, {"marker": True})
+                 for s in sorted(scripts) if store.written_recently(s)]
+        return actions + extra
+    except Exception:  # bookkeeping must never break the decision
+        return actions
+
+
 def evaluate(*, source: str, tool: str, tool_input: dict[str, Any], cwd: str, env: dict[str, str] | None = None,
              policy: Policy | None = None, store: Store | None = None, wait: float | None = None,
              native_ask: bool | None = None) -> GateResult:
     policy = policy or load_policy(cwd)
     store = store or Store()
     actions = classify_tool(tool, tool_input, cwd, env)
+    actions = _mark_agent_scripts(tool, tool_input, cwd, actions, store)
     decision = policy.evaluate(actions)
     cmd = redact(command_text(tool, tool_input))
     base = {"source": source, "tool": tool, "cwd": cwd, "command": cmd[:2000], "categories": _categories(decision)}
