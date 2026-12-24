@@ -41,7 +41,7 @@ class TerraformProvider(Provider):
 
     def take(self, action: Action, dest: Path, policy: Policy) -> tuple[str, dict[str, Any]]:
         state = self._pull(action)
-        (dest / "terraform.tfstate").write_text(state)
+        (dest / "terraform.tfstate").write_text(state, encoding="utf-8")
         cwd = action.target.get("cwd")
         commit = run(["git", "-C", cwd or ".", "rev-parse", "--verify", "-q", "HEAD"], check=False).stdout.strip() if cwd else ""
         try:

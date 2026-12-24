@@ -81,7 +81,7 @@ class K8sProvider(Provider):
         doc = self._export(action)
         if not doc["items"]:
             raise NothingToProtect("kubectl found no matching objects")
-        (dest / "resources.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+        (dest / "resources.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
         names = [f"{i.get('kind')}/{i['metadata'].get('name')}" for i in doc["items"]]
         return ", ".join(names[:4]) + (" ..." if len(names) > 4 else ""), {"objects": names, "cwd": action.target.get("cwd")}
 

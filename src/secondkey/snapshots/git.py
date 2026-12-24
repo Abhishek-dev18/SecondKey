@@ -55,7 +55,7 @@ def _push_targets(repo: str, target: dict[str, Any]) -> tuple[str, list[str]]:
 
 
 def _clean_candidates(repo: str, target: dict[str, Any]) -> list[str]:
-    args = ["clean", "-n"]
+    args = ["-c", "core.quotePath=false", "clean", "-n"]  # keep non-English names readable
     if target.get("dirs"):
         args.append("-d")
     if target.get("ignored"):
@@ -65,8 +65,14 @@ def _clean_candidates(repo: str, target: dict[str, Any]) -> list[str]:
     files = []
     for line in out.splitlines():
         if line.startswith("Would remove "):
-            files.append(os.path.join(repo, line[len("Would remove "):].rstrip("/")))
-    return [f for f in files if os.path.abspath(f).startswith(root)]
+            name = line[len("Would remove "):]
+            if name.startswith('"') and name.endswith('"'):  # git quotes names holding quotes or backslashes
+                name = re.sub(r"\\(.)", r"\1", name[1:-1])
+            files.append(os.path.normpath(os.path.join(repo, name.rstrip("/"))))
+    # normalise both sides: git prints C:/x while Windows paths use C:\\x
+    base = os.path.normcase(os.path.realpath(root))
+    return [f for f in files
+            if os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(f)), "")).startswith(os.path.join(base, ""))]
 
 
 class GitProvider(Provider):

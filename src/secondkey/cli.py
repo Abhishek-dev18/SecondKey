@@ -68,7 +68,7 @@ _HOOK_RE = re.compile(r"secondkey(?:\.exe)?\\?[\"']?\s+hook\s+(claude-code|curso
 def hook_installed(path: Path, agent: str) -> bool:
     """Read an agent's hook config as JSON and look for our hook command."""
     try:
-        data = json.loads(path.read_text() or "{}")
+        data = json.loads(path.read_text(encoding="utf-8-sig") or "{}")
     except (OSError, json.JSONDecodeError):
         return False
     groups = (data.get("hooks") or {}).values()
@@ -107,7 +107,7 @@ def install_claude_hook(settings_path: Path) -> str:
     data: dict[str, Any] = {}
     if settings_path.exists():
         try:
-            data = json.loads(settings_path.read_text() or "{}")
+            data = json.loads(settings_path.read_text(encoding="utf-8-sig") or "{}")
         except json.JSONDecodeError as e:
             raise SystemExit(f"{settings_path} is not valid JSON ({e}); fix it and re-run init.")
     hooks = data.setdefault("hooks", {})
@@ -128,7 +128,7 @@ def install_claude_hook(settings_path: Path) -> str:
         pre.append({"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 900}]})
         status = "installed"
     tmp = settings_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(settings_path)
     return status
 
@@ -141,7 +141,7 @@ def install_cursor_hook(hooks_path: Path) -> str:
     data: dict[str, Any] = {"version": 1, "hooks": {}}
     if hooks_path.exists():
         try:
-            data = json.loads(hooks_path.read_text() or "{}")
+            data = json.loads(hooks_path.read_text(encoding="utf-8-sig") or "{}")
         except json.JSONDecodeError as e:
             raise SystemExit(f"{hooks_path} is not valid JSON ({e}); fix it and re-run init.")
     data.setdefault("version", 1)
@@ -159,7 +159,7 @@ def install_cursor_hook(hooks_path: Path) -> str:
             entries.append({"command": command, "timeout": 900})
             added += 1
     tmp = hooks_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(hooks_path)
     return "installed" if added else "already installed"
 
@@ -179,7 +179,7 @@ def cmd_init(a: argparse.Namespace) -> int:
         text = default_policy_text()
         if a.via_agent:
             text = text.replace("via: secondkey", "via: agent")
-        policy_path.write_text(text)
+        policy_path.write_text(text, encoding="utf-8")
         print(f"policy     {policy_path} {green('written')}")
     if not a.no_hook:
         agents = a.agent or ["claude-code"]

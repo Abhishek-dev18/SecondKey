@@ -18,7 +18,7 @@ from typing import Any
 from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
-from ..util import CommandError, run
+from ..util import CommandError, run, which
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
 
 
@@ -365,8 +365,8 @@ class PostgresProvider(Provider):
             post.append(f"SELECT 'saved:{t['name']}:' || count(*) FROM {t['tmp']};\n")
 
         full = "".join(pre) + "".join(script) + "".join(post)
-        proc = subprocess.run(["psql", "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "--single-transaction",
-                               *conn_args(conn), "-f", "-"], input=full, capture_output=True, text=True)
+        proc = subprocess.run([which("psql") or "psql", "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "--single-transaction",
+                               *conn_args(conn), "-f", "-"], input=full, capture_output=True, text=True, encoding="utf-8")
         if proc.returncode != 0:
             raise RestoreError("restore failed and was rolled back, nothing was changed: "
                                + (proc.stderr.strip()[:500] or "unknown error")
