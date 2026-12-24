@@ -14,7 +14,7 @@ from typing import Any
 from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
-from ..util import CommandError, run
+from ..util import CommandError, run, which
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
 
 
@@ -74,9 +74,9 @@ class MySQLProvider(Provider):
         dump = dest / "dump.sql"
         try:
             with open(dump, "w") as fh:
-                proc = subprocess.run(["mysqldump", "--single-transaction", "--add-drop-table", *_args(conn),
+                proc = subprocess.run([which("mysqldump") or "mysqldump", "--single-transaction", "--add-drop-table", *_args(conn),
                                        conn["database"], *[_bare(t) for t in present]],
-                                      stdout=fh, stderr=subprocess.PIPE, text=True, env=_env(conn), timeout=3600)
+                                      stdout=fh, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=_env(conn), timeout=3600)
         except FileNotFoundError as e:
             raise SnapshotUnavailable("mysqldump not found on PATH; install the MySQL client tools") from e
         if proc.returncode != 0:
@@ -91,7 +91,7 @@ class MySQLProvider(Provider):
     def restore(self, snap: Snapshot, mode: str | None = None, force: bool = False) -> list[str]:
         conn = snap.meta["conn"]
         with open(Path(snap.path) / "dump.sql") as fh:
-            proc = subprocess.run(["mysql", *_args(conn), conn["database"]], stdin=fh, capture_output=True, text=True,
+            proc = subprocess.run([which("mysql") or "mysql", *_args(conn), conn["database"]], stdin=fh, capture_output=True, text=True, encoding="utf-8",
                                   env=_env(conn), timeout=7200)
         if proc.returncode != 0:
             raise RestoreError(f"mysql restore failed: {proc.stderr.strip()[:400]}")

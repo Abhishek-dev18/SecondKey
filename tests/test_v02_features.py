@@ -3,7 +3,6 @@
 import io
 import json
 import os
-import stat
 
 import pytest
 
@@ -14,18 +13,11 @@ from secondkey.hooks import cursor
 from secondkey.store import Store
 from secondkey.util import redact
 
-from .conftest import call_hook, decision_of
+from .conftest import call_hook, decision_of, fake_bin
 
 
 def cats(cmd, env=None, cwd="/tmp"):
     return [a.category for a in classify_shell(cmd, cwd, env or {})]
-
-
-def fake_bin(dirpath, name, script):
-    p = dirpath / name
-    p.write_text("#!/bin/sh\n" + script)
-    p.chmod(p.stat().st_mode | stat.S_IEXEC)
-    return p
 
 
 @pytest.fixture
@@ -66,6 +58,7 @@ def test_guard_cannot_be_disabled_by_policy(project):
     assert decision_of(r) == "deny"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses ACLs, not mode bits")
 def test_state_dir_is_private(sk_home):
     Store()
     assert oct(sk_home.stat().st_mode & 0o777) == "0o700"
@@ -155,6 +148,7 @@ def test_cursor_fails_closed(project, monkeypatch):
 
 
 def test_init_cursor(project):
+    from secondkey.cli import is_secondkey_hook
     (project / ".git").mkdir()
     hooks = project / ".cursor" / "hooks.json"
     hooks.parent.mkdir()
@@ -164,7 +158,7 @@ def test_init_cursor(project):
     data = json.loads(hooks.read_text())
     assert data["hooks"]["afterFileEdit"] == [{"command": "fmt"}]
     for ev in ("beforeShellExecution", "beforeReadFile", "beforeMCPExecution"):
-        assert sum("secondkey hook cursor" in h["command"] for h in data["hooks"][ev]) == 1
+        assert sum(is_secondkey_hook(h["command"], "cursor") for h in data["hooks"][ev]) == 1
     assert not (project / ".claude").exists() or "secondkey" not in (project / ".claude" / "settings.json").read_text()
 
 
@@ -212,9 +206,9 @@ def test_mysql_snapshot_and_restore(project, bin_dir):
     fake_bin(bin_dir, "mysql", f"""
 for a in "$@"; do last="$a"; done
 case "$*" in
-  *information_schema*) [ "$(cat {state})" != gone ] && echo orders ;;
-  *COUNT*) cat {state} ;;
-  *) cat > /dev/null; echo 120 > {state} ;;
+  *information_schema*) [ "$(cat {state.as_posix()})" != gone ] && echo orders ;;
+  *COUNT*) cat {state.as_posix()} ;;
+  *) cat > /dev/null; echo 120 > {state.as_posix()} ;;
 esac
 """)
     fake_bin(bin_dir, "mysqldump", 'echo "-- dump of $*"; echo "pw=$MYSQL_PWD"')
@@ -236,7 +230,7 @@ esac
 
 def test_aws_ebs(project, bin_dir, tmp_path):
     log = tmp_path / "aws.log"
-    fake_bin(bin_dir, "aws", f"""echo "$*" >> {log}
+    fake_bin(bin_dir, "aws", f"""echo "$*" >> {log.as_posix()}
 case "$*" in
   *describe-volumes*) echo '{{"Volumes":[{{"Size":50,"VolumeType":"gp3","AvailabilityZone":"ap-south-1a"}}]}}' ;;
   *create-snapshot*) echo '{{"SnapshotId":"snap-0abc"}}' ;;
@@ -258,7 +252,7 @@ esac""")
 
 def test_aws_s3_rm(project, bin_dir, tmp_path):
     log = tmp_path / "aws.log"
-    fake_bin(bin_dir, "aws", f"""echo "$*" >> {log}
+    fake_bin(bin_dir, "aws", f"""echo "$*" >> {log.as_posix()}
 case "$*" in
   *summarize*) printf 'Total Objects: 3\\n   Total Size: 1200\\n' ;;
   *"s3 sync s3://"*) mkdir -p "$4"; echo data > "$4/a.json" ;;
@@ -272,14 +266,14 @@ esac""")
     snap = Store().snapshots_for(rid)[0]
     assert os.path.exists(os.path.join(snap.path, "s3", "a.json"))
     assert cli(["undo", snap.id, "--yes"]) == 0
-    assert f"s3 sync {snap.path}/s3 s3://logs/2026/" in log.read_text()
+    assert f"s3 sync {os.path.join(snap.path, 's3')} s3://logs/2026/" in log.read_text()
 
 
 # ---------------------------------------------------------------- Docker (stubbed CLI)
 
 def test_docker_volume_rm(project, bin_dir, tmp_path):
     log = tmp_path / "docker.log"
-    fake_bin(bin_dir, "docker", f"""echo "$*" >> {log}
+    fake_bin(bin_dir, "docker", f"""echo "$*" >> {log.as_posix()}
 case "$1 $2" in
   "volume inspect") exit 0 ;;
 esac""")

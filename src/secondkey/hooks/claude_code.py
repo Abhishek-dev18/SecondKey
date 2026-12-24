@@ -37,6 +37,8 @@ def _emit(out: IO[str], decision: str | None, reason: str = "", context: str = "
 def main(stdin: IO[str] | None = None, stdout: IO[str] | None = None, stderr: IO[str] | None = None) -> int:
     stdin, stdout, stderr = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
     try:
+        if hasattr(stdin, "reconfigure"):
+            stdin.reconfigure(encoding="utf-8")  # agents send UTF-8; Windows would assume cp1252
         data = json.load(stdin)
     except (json.JSONDecodeError, ValueError) as e:
         _emit(stdout, "ask", f"SecondKey couldn't read the hook input ({e}); please review this action yourself.")

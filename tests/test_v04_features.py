@@ -12,6 +12,7 @@ from secondkey.classify import classify_tool
 from secondkey.cli import main as cli
 from secondkey.policy import load_policy, parse_policy
 from secondkey.store import Store
+from secondkey.util import unix_find
 
 from .conftest import call_hook, decision_of, git
 
@@ -88,7 +89,7 @@ def test_shell_function_body_is_classified(proj):
 
 
 def test_variable_assigned_in_same_command(proj):
-    acts = classify_tool("Bash", {"command": f"H={proj}/build; rm -rf $H"}, str(proj), env_for())
+    acts = classify_tool("Bash", {"command": f"H={proj.as_posix()}/build; rm -rf $H"}, str(proj), env_for())
     assert [a.category for a in acts] == ["fs.delete_recursive"]
     assert acts[0].target["paths"] == [str(proj / "build")]
 
@@ -137,7 +138,7 @@ def test_ordinary_link_is_fine(proj):
 
 def test_system_folder_and_parents_are_critical(proj):
     assert cats("rm -rf ..", proj) == ["fs.delete_critical"]
-    assert cats(f"rm -rf {proj}", proj) == ["fs.delete_critical"]
+    assert cats(f"rm -rf {proj.as_posix()}", proj) == ["fs.delete_critical"]
     assert cats("rm -rf /usr/local", proj) == ["fs.delete_critical"]
     assert cats("rm -rf build", "/usr") == ["fs.delete_critical"]  # working folder is a system folder
     assert cats("find / -name x -delete", proj) == ["fs.delete_critical"]
@@ -205,7 +206,7 @@ def test_shell_script_is_read(proj):
 
 
 def test_script_variables_carry_between_lines(proj):
-    (proj / "s.sh").write_text(f"TARGET={proj}/build\nrm -rf $TARGET\n")
+    (proj / "s.sh").write_text(f"TARGET={proj.as_posix()}/build\nrm -rf $TARGET\n")
     acts = classify_tool("Bash", {"command": "bash s.sh"}, str(proj), env_for())
     assert acts[0].category == "fs.delete_recursive" and acts[0].target["paths"] == [str(proj / "build")]
 
@@ -292,7 +293,7 @@ def test_find_delete_snapshot_covers_only_matches(project):
     assert cli(["approve", rid]) == 0
     r = call_hook("find logs -name '*.log' -delete", project)
     assert decision_of(r) == "allow"
-    subprocess.run(["find", "logs", "-name", "*.log", "-delete"], cwd=project, check=True)
+    subprocess.run([unix_find(), "logs", "-name", "*.log", "-delete"], cwd=project, check=True)
     assert not (project / "logs" / "a.log").exists()
     [snap] = Store().list_snapshots()
     assert [os.path.basename(e["path"]) for e in snap.meta["entries"]] == ["a.log"]

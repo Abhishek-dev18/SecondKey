@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -18,6 +19,10 @@ try:
     import fcntl  # POSIX only
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore
+try:
+    import msvcrt  # Windows only
+except ImportError:
+    msvcrt = None  # type: ignore
 
 GENESIS = "0" * 64
 
@@ -49,20 +54,37 @@ def _last_hash(fh) -> str:
     return GENESIS  # pragma: no cover
 
 
+@contextmanager
+def _locked(fh) -> Iterator[None]:
+    """One writer at a time: parallel agents would otherwise break the hash chain."""
+    if fcntl:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+    elif msvcrt:
+        # Windows locks are mandatory, so lock a side file and leave the log readable.
+        with open(home() / "audit.lock", "a+b") as lock:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # retries for about 10 seconds
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    else:  # pragma: no cover
+        yield
+
+
 def record(event: str, **fields: Any) -> dict[str, Any]:
     path = log_path()
-    with open(path, "a+b") as fh:
-        if fcntl:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            entry = {"ts": round(now(), 3), "event": event, **fields, "prev": _last_hash(fh)}
-            entry["hash"] = _digest(entry)
-            fh.seek(0, os.SEEK_END)
-            fh.write((json.dumps(entry, sort_keys=True) + "\n").encode())
-            fh.flush()
-        finally:
-            if fcntl:
-                fcntl.flock(fh, fcntl.LOCK_UN)
+    with open(path, "a+b") as fh, _locked(fh):
+        entry = {"ts": round(now(), 3), "event": event, **fields, "prev": _last_hash(fh)}
+        entry["hash"] = _digest(entry)
+        fh.seek(0, os.SEEK_END)
+        fh.write((json.dumps(entry, sort_keys=True) + "\n").encode())
+        fh.flush()
     return entry
 
 

@@ -183,7 +183,7 @@ def load_policy(cwd: str, path: str | None = None) -> Policy:
     if file is None:
         return parse_policy(yaml.safe_load(default_policy_text()), "built-in default")
     try:
-        data = yaml.safe_load(file.read_text(encoding="utf-8"))
+        data = yaml.safe_load(file.read_text(encoding="utf-8-sig"))
     except (OSError, yaml.YAMLError) as e:
         raise PolicyError(f"{file}: {e}") from e
     return parse_policy(data, str(file))

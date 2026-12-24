@@ -12,7 +12,7 @@ from typing import Any
 from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
-from ..util import human_size, run
+from ..util import human_size, rel, run, to_native, unix_find
 from .base import NothingToProtect, Provider, RestoreError, SnapshotUnavailable
 
 
@@ -82,9 +82,17 @@ def _matches(target: dict[str, Any]) -> list[str]:
     if target.get("find"):
         argv = list(target["find"])
         try:
-            out = run(["find", *argv, "-print0"], check=False, timeout=60, cwd=target.get("cwd"))
+            exe = unix_find()
+            if not exe:
+                raise SnapshotUnavailable("no Unix `find` here (install Git for Windows)")
+            out = run([exe, *argv, "-print0"], check=False, timeout=60, cwd=target.get("cwd"))
+            if out.returncode and not out.stdout:
+                raise SnapshotUnavailable(f"find failed: {out.stderr.strip()[:200]}")
+            names = [to_native(p) for p in out.stdout.split("\0") if p]
             paths.extend(os.path.join(target.get("cwd") or "", p) if not os.path.isabs(p) else p
-                         for p in out.stdout.split("\0") if p)
+                         for p in names)
+        except SnapshotUnavailable:
+            raise
         except Exception as e:
             raise SnapshotUnavailable(f"couldn't list what find would delete: {e}") from e
     if target.get("glob"):
@@ -121,7 +129,7 @@ class FilesProvider(Provider):
         if total > policy.max_file_snapshot_bytes:
             raise SnapshotUnavailable(f"{human_size(total)} is over the file snapshot limit")
         entries = archive(existing, dest)
-        names = ", ".join(os.path.relpath(p, action.target.get("cwd") or os.getcwd()) for p in existing[:3])
+        names = ", ".join(rel(p, action.target.get("cwd") or os.getcwd()) for p in existing[:3])
         label = f"{names}{' ...' if len(existing) > 3 else ''} ({count} files, {human_size(total)})"
         return label, {"entries": entries, "bytes": total, "files": count}
 

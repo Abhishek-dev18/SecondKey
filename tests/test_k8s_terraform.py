@@ -1,7 +1,6 @@
 """kubectl and terraform are stubbed with small fake binaries on PATH."""
 
 import os
-import stat
 
 import yaml
 
@@ -9,7 +8,7 @@ from secondkey.cli import main as cli
 from secondkey.snapshots.k8s import clean, get_args
 from secondkey.store import Store
 
-from .conftest import call_hook, decision_of
+from .conftest import call_hook, decision_of, fake_bin
 
 DEPLOY = """apiVersion: apps/v1
 kind: Deployment
@@ -26,12 +25,6 @@ spec:
 status:
   readyReplicas: 3
 """
-
-
-def fake_bin(dirpath, name, script):
-    p = dirpath / name
-    p.write_text("#!/bin/sh\n" + script)
-    p.chmod(p.stat().st_mode | stat.S_IEXEC)
 
 
 def test_get_args():
@@ -51,7 +44,7 @@ def test_kubectl_delete_snapshot_and_restore(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "kubectl.log"
-    fake_bin(bin_dir, "kubectl", f'echo "$@" >> {log}\nif [ "$1" = get ]; then cat <<\'EOF\'\n{DEPLOY}EOF\nfi\n'
+    fake_bin(bin_dir, "kubectl", f'echo "$@" >> {log.as_posix()}\nif [ "$1" = get ]; then cat <<\'EOF\'\n{DEPLOY}EOF\nfi\n'
                                  f'if [ "$1" = apply ]; then echo "deployment.apps/payments created"; fi\n')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     cmd = "kubectl delete deploy payments -n prod"

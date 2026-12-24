@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .sql import classify_sql
+from .util import rel, to_native
 
 SHELL_OPS = {";", "&&", "||", "|", "&", "\n", "|&"}
 WRAPPERS = {"sudo", "nohup", "time", "nice", "ionice", "command", "exec", "doas"}
@@ -43,13 +44,13 @@ def protected_path(path: str) -> bool:
     """Files that control SecondKey itself: an agent must never change them."""
     if not path:
         return False
-    p = os.path.expanduser(path.lstrip(">")).replace("\\", "/")
+    p = to_native(os.path.expanduser(path.lstrip(">"))).replace("\\", "/")
     home = os.environ.get("SECONDKEY_HOME")
     if home and os.path.abspath(p).startswith(os.path.abspath(os.path.expanduser(home))):
         return True
     while p.startswith("./"):
         p = p[2:]
-    norm = p if p.startswith("/") else "/" + p
+    norm = (p if p.startswith("/") else "/" + p).lower()  # Windows and macOS ignore case
     return any(m in norm or norm.endswith(m.rstrip("/")) for m in PROTECTED_MARKERS)
 
 
@@ -73,7 +74,7 @@ class Action:
 def is_secret_path(path: str) -> bool:
     if not path or path.startswith("-"):
         return False
-    p = os.path.expanduser(path).replace("\\", "/")
+    p = os.path.expanduser(path).replace("\\", "/").lower()  # Windows and macOS ignore case
     base = os.path.basename(p.rstrip("/"))
     if base in SAFE_SECRET_NAMES:
         return False
@@ -210,7 +211,8 @@ def _expand(arg: str, env: dict[str, str]) -> str:
     def rep(m: re.Match) -> str:
         name = m.group(1) or m.group(2)
         return env.get(name, m.group(0))
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", rep, os.path.expanduser(arg))
+    out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", rep, os.path.expanduser(arg))
+    return to_native(out) if len(out) > 2 else out  # a bare /c or /q is a cmd switch, not a drive
 
 
 def _opt_value(argv: list[str], shorts: tuple[str, ...], longs: tuple[str, ...]) -> list[str]:
@@ -373,7 +375,8 @@ def _dangerous_links(path: str, cwd: str, limit: int = 5000) -> list[str]:
         for e in entries:
             seen += 1
             try:
-                link = e.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(e.path))
+                # 0xA0000003 is a Windows junction; os.path.isjunction needs Python 3.12
+                link = e.is_symlink() or getattr(os.lstat(e.path), "st_reparse_tag", 0) == 0xA0000003
             except OSError:
                 link = False
             if link:
@@ -406,6 +409,7 @@ def _rm(argv: list[str], cwd: str, env: dict[str, str]) -> list[Action]:
                        {"cwd": cwd})]
     paths: list[str] = []
     for t in targets:
+        t = to_native(t)
         full = t if os.path.isabs(t) or re.match(r"^[A-Za-z]:[\\/]", t) else os.path.join(cwd, t)
         matches = glob.glob(full) if any(c in t for c in "*?[") else [full]
         paths.extend(os.path.normpath(m) for m in matches)
@@ -695,6 +699,9 @@ def _resolve_command_name(argv: list[str], env: dict[str, str]) -> tuple[list[st
     if any(c in first for c in "*?["):
         if "/" in first or "\\" in first:
             hits = glob.glob(first)
+            if not hits:  # e.g. /bin/r[m] seen from Windows, where Git Bash has a /bin and we don't
+                pattern = first.replace("\\", "/").rsplit("/", 1)[-1]
+                hits = [p for p in ("rm", "rmdir", "unlink", "shred") if fnmatch.fnmatchcase(p, pattern)]
         else:
             hits = []
             for d in os.environ.get("PATH", "").split(os.pathsep):
@@ -888,6 +895,8 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
     env = dict(os.environ if env is None else env)
     if _depth == 0 and (PS_CMDLET_RE.search(command) or PS_HINT_RE.search(command)):  # PowerShell sent through a generic shell hook (e.g. Cursor on Windows)
         return classify_powershell(command, cwd, env)
+    if _depth == 0 and os.name == "nt" and "\\" in command and re.match(r"(?i)\s*(del|erase|rd|rmdir\s+/s)\b", command):
+        return classify_powershell(command, cwd, env)  # cmd-style delete: keep the backslashes in its paths
     command, functions = _extract_functions(command)
     pipes = _pipelines(command)
     if not pipes:
@@ -955,7 +964,9 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
         if prog.lower().removesuffix(".exe") == "cmd" and any(a.lower() in ("/c", "/k") for a in argv[1:]) and _depth < 4:
             i = next(i for i, a in enumerate(argv) if a.lower() in ("/c", "/k"))
             inner = " ".join(argv[i + 1:])
-            actions.extend(classify_shell(inner, cwd, env, _depth + 1))
+            # cmd keeps backslashes in paths, which Bash rules would drop
+            read = classify_powershell if "\\" in inner else classify_shell
+            actions.extend(read(inner, cwd, env, _depth + 1))
             continue
         if prog == "eval" and _depth < 4:
             actions.extend(classify_shell(" ".join(argv[1:]), cwd, env, _depth + 1))
@@ -989,7 +1000,7 @@ def classify_shell(command: str, cwd: str, env: dict[str, str] | None = None, _d
             actions.append(Action("secrets.env_dump", f"{prog} (prints environment variables)"))
             continue
         for path in _redirect_overwrites(argv[1:], cwd, env):
-            actions.append(Action("fs.overwrite", f"> {os.path.relpath(path, cwd)} replaces an existing file", "files",
+            actions.append(Action("fs.overwrite", f"> {rel(path, cwd)} replaces an existing file", "files",
                                   {"paths": [path], "cwd": cwd}))
         actions.extend(_classify_program(prog, argv, pipes, idx, cwd, env, _depth))
     return actions or [Action("shell.other", command[:120])]
@@ -1052,8 +1063,14 @@ def _classify_program(prog: str, argv: list[str], pipes: list[tuple[list[str], s
     if build_test_command(argv):
         return [Action("run.build_test", " ".join(argv)[:100] + ": taking a project restore point", "project", {"cwd": cwd})]
     # --- a local script or program run by path: ./clean.sh, scripts/reset.py, .\build.bat
-    if ("/" in argv[0] or "\\" in argv[0]) and not os.path.isabs(argv[0]) and not argv[0].startswith("~"):
-        return _script_actions(_expand(argv[0], env), cwd, env, _depth)
+    if "/" in argv[0] or "\\" in argv[0]:
+        path = _expand(argv[0], env)
+        if not os.path.isabs(path):
+            return _script_actions(path, cwd, env, _depth)
+        from .scripts import interpreter, read_text
+        installed = _key(path).startswith(("/usr/", "/bin/", "/sbin/", "/opt/", "/library/", "/system/", "c:/program files", "c:/windows/"))
+        if not installed and interpreter(path, read_text(path)):  # /home/me/clean.sh, C:/Users/me/clean.sh
+            return _script_actions(path, cwd, env, _depth)
     # --- programs with destructive modes
     if prog == "psql":
         return _psql(argv, cwd, env)
@@ -1413,6 +1430,7 @@ def classify_powershell(command: str, cwd: str, env: dict[str, str] | None = Non
 
 def classify_tool(tool_name: str, tool_input: dict[str, Any], cwd: str, env: dict[str, str] | None = None) -> list[Action]:
     """Classify a Claude Code / MCP tool call."""
+    cwd = to_native(cwd)
     if tool_name == "PowerShell":
         return classify_powershell(str(tool_input.get("command", "")), cwd, env)
     if tool_name in ("Bash", "shell", "run_shell_command"):

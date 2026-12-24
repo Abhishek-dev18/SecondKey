@@ -45,3 +45,16 @@ def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
                           env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                                "GIT_COMMITTER_EMAIL": "t@t"}).stdout.strip()
+
+
+def fake_bin(dirpath, name, script):
+    """A stand-in CLI tool written in sh. On Windows, a .cmd shim runs it with Git's bash."""
+    if os.name == "nt":
+        (dirpath / f"{name}.sh").write_bytes(script.encode())
+        bash = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe")
+        (dirpath / f"{name}.cmd").write_text(f'@"{bash}" "%~dp0{name}.sh" %*\n')
+        return dirpath / f"{name}.cmd"
+    p = dirpath / name
+    p.write_text("#!/bin/sh\n" + script)
+    p.chmod(0o755)
+    return p
