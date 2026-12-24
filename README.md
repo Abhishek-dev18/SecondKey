@@ -42,6 +42,14 @@ AI agents with real credentials keep destroying real data:
 
 A rule in the prompt doesn't stop an agent. **A gate the command has to pass through does.** SecondKey is that gate, and because it takes a restore point right before anything destructive runs, even a wrong "yes" can be undone.
 
+### How it's different
+
+- **No account and no sign-up.** `pipx install secondkey` and you're running.
+- **No certificate, no traffic interception.** It uses the hooks Claude Code and Cursor provide, so it sees the command, not your prompts or your HTTPS traffic.
+- **Runs on your machine.** Policy, approvals, restore points and the audit log are local files. Nothing is sent anywhere unless you set a Slack webhook. (AWS and Neon restore points stay in your own account.)
+- **It can undo.** Many guardrails stop at "blocked". SecondKey lets you say yes, and take it back.
+- **Clean exit.** `secondkey uninstall` removes its hooks from every project it knows, checks again, and tells you if anything is left.
+
 ### Why I built this
 
 In my day job I work on an IAM platform where every production change goes through a change request: someone reviews it, it has a rollback plan, and it's logged. Then I started using AI coding agents, and they skip all of that. They run `rm -rf`, `git reset --hard` or `DROP TABLE` on their own judgment, and the only thing standing in the way is a line in the prompt.
@@ -136,6 +144,7 @@ Every query from any client is checked. Held queries fail with a normal Postgres
 | `secondkey log` | Audit log (`--verify` checks the hash chain) |
 | `secondkey proxy --upstream host:5432` | Gate every query to a Postgres database |
 | `secondkey exec -- <cmd>` | Run a command through the gate, for agents without hooks |
+| `secondkey uninstall` | Remove the hooks everywhere and check nothing is left (`--here` for one project, `--purge` to delete restore points too) |
 | `secondkey prune` | Delete old restore points (also daily, automatically) |
 | `secondkey doctor` / `policy` | Check the setup / show the effective policy |
 
@@ -182,7 +191,7 @@ pytest -q                                   # unit, git, files, stubbed k8s/terr
 SECONDKEY_TEST_PG='postgresql://postgres:postgres@localhost:5432/postgres' pytest -q   # + real Postgres and the proxy
 ```
 
-Releases: push a tag like `v0.4.1` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
+Releases: push a tag like `v0.4.2` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
 
 | Path | What it is |
 |---|---|

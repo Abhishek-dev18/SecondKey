@@ -65,7 +65,8 @@ def test_undo_refuses_to_clobber(project):
     cli(["approve", rid])
     call_hook("rm -rf data", project)
     snap = Store().snapshots_for(rid)[0]
-    # data was NOT deleted, so restoring would overwrite it
+    # nothing was deleted, but a file was edited: restoring would overwrite the edit
+    (project / "data" / "a.txt").write_text("edited")
     assert cli(["undo", snap.id, "--yes"]) == 1
     assert cli(["undo", snap.id, "--yes", "--force"]) == 0
 

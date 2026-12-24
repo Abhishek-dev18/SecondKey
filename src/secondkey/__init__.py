@@ -1,3 +1,3 @@
 """SecondKey: the second key for every AI agent action."""
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"

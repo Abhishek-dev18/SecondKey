@@ -5,8 +5,11 @@ import json
 import os
 import subprocess
 
+from pathlib import Path
+
 import pytest
 
+from secondkey import uninstall
 from secondkey.hooks import claude_code
 
 
@@ -16,6 +19,13 @@ def sk_home(tmp_path, monkeypatch):
     monkeypatch.setenv("SECONDKEY_HOME", str(home))
     monkeypatch.setenv("SECONDKEY_USER", "tester")
     monkeypatch.delenv("SECONDKEY_POLICY", raising=False)
+    # Uninstall looks through parent folders and the user's home. Tests must never reach the real ones.
+    user = tmp_path / "userhome"
+    user.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user))
+    real = uninstall._with_parents
+    monkeypatch.setattr(uninstall, "_with_parents",
+                        lambda start: [p for p in real(start) if tmp_path.resolve() in [p, *p.parents]])
     monkeypatch.delenv("SECONDKEY_SLACK_WEBHOOK", raising=False)
     return home
 

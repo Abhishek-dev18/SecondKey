@@ -6,6 +6,7 @@ from typing import Any
 from ..classify import Action
 from ..policy import Policy
 from ..store import Snapshot
+from .changes import Change
 
 
 class SnapshotUnavailable(RuntimeError):
@@ -38,6 +39,17 @@ class Provider:
 
     def describe_restore(self, snap: Snapshot, mode: str | None = None) -> list[str]:
         return [f"restore {snap.label}"]
+
+    #: True when restoring stops at files that changed since, unless forced; the CLI then asks to overwrite
+    confirm_overwrites = False
+
+    def changes(self, snap: Snapshot) -> list[Change] | None:
+        """Files an undo would touch, compared with what's there now. None if it isn't about files."""
+        return None
+
+    def diff_text(self, snap: Snapshot) -> list[str]:
+        """Extra diff lines from the tool itself (e.g. git), already in unified format."""
+        return []
 
     def restore(self, snap: Snapshot, mode: str | None = None, force: bool = False) -> list[str]:
         """Put things back. Returns lines describing what was done."""

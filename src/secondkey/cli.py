@@ -19,7 +19,9 @@ from . import snapshots as snapmod
 from .classify import classify_tool
 from .policy import PolicyError, default_policy_text, load_policy
 from .store import Store
-from .util import home, whoami
+from .uninstall import cmd_uninstall, remember_project
+from .snapshots.changes import printable, unified
+from .util import home, rel, whoami
 
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -187,6 +189,7 @@ def cmd_init(a: argparse.Namespace) -> int:
             print(f"hook       {settings} {green(install_claude_hook(settings))}")
         if "cursor" in agents:
             print(f"hook       {cursor_hooks} {green(install_cursor_hook(cursor_hooks))}")
+        remember_project(root)
     print(f"state      {home()}")
     print()
     print("Next: start Claude Code in this project. Try asking it to run")
@@ -389,6 +392,54 @@ def cmd_snapshots(a: argparse.Namespace) -> int:
     return 0
 
 
+def _shown(path: str, cwd: str) -> str:
+    r = rel(path, cwd)
+    return printable(path if r.startswith("..") else r)
+
+
+def _print_diff_lines(lines: list[str], limit: int | None) -> bool:
+    """Print a coloured diff; True if it was cut short."""
+    for ln in lines if limit is None else lines[:limit]:
+        color = green if ln.startswith("+") else red if ln.startswith("-") else dim if ln.startswith(("@@", "diff ")) else str
+        print("    " + color(ln))
+    return limit is not None and len(lines) > limit
+
+
+def _preview_undo(s, a: argparse.Namespace) -> bool:
+    """Show how things would change. True if files edited since the snapshot would be overwritten."""
+    try:
+        found, extra = snapmod.changes(s), snapmod.diff_text(s)
+    except Exception as e:  # noqa: BLE001 - a preview problem must not stop the undo
+        print(f"  {orange('no preview')}: {printable(str(e))[:200]}")
+        return False
+    lines = list(extra)
+    changed = [ch for ch in found or [] if ch.kind == "change"]
+    asks = snapmod.PROVIDERS[s.provider].confirm_overwrites or s.meta.get("category") == "git.clean"
+    if found is not None:
+        added = [ch for ch in found if ch.kind == "add"]
+        if not found:
+            print("  nothing to change: everything is already as it was in the snapshot")
+        keeps = bool(changed) and not asks and not a.force
+        for title, group, color in ((f"{len(added)} missing, will come back", added, green),
+                                    (f"{len(changed)} changed since the snapshot, " +
+                                     ("will be KEPT as they are (--force to overwrite)" if keeps else "will be OVERWRITTEN"), changed, orange)):
+            if not group:
+                continue
+            print(f"  {title}:")
+            shown = group if a.diff else group[:10]
+            for ch in shown:
+                print(f"    {color('+' if ch.kind == 'add' else '~')} {_shown(ch.path, a.cwd)}" + (dim(f"  ({printable(ch.note)})") if ch.note else ""))
+            if len(group) > len(shown):
+                print(dim(f"    ... and {len(group) - len(shown)} more (--diff shows all)"))
+        for ch in changed:
+            lines += unified(ch, _shown(ch.path, a.cwd))
+    if lines:
+        print(f"  what changes ({red('- now')}, {green('+ after undo')}):")
+        if _print_diff_lines(lines, None if a.diff else 40):
+            print(dim(f"    ... {len(lines) - 40} more lines (secondkey undo {s.id} --dry-run --diff)"))
+    return bool(changed) and asks
+
+
 def cmd_undo(a: argparse.Namespace) -> int:
     store = Store()
     if a.id.startswith("req_"):
@@ -418,17 +469,22 @@ def cmd_undo(a: argparse.Namespace) -> int:
             plan = [f"(couldn't describe: {e})"]
         for line in plan:
             print(f"  will: {line}")
+        overwrites = _preview_undo(s, a)
         if a.dry_run:
             continue
         if not a.yes:
             if not sys.stdin.isatty():
                 print("refusing to restore without confirmation; pass --yes", file=sys.stderr)
                 return 1
-            if input("Restore? [y/N] ").strip().lower() not in ("y", "yes"):
+            question = "Restore, overwriting the changed files above?" if overwrites and not a.force else "Restore?"
+            if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
                 print("skipped")
                 continue
+            force = a.force or overwrites  # they were shown and agreed to
+        else:
+            force = a.force
         try:
-            done = snapmod.restore(s, a.mode, a.force)
+            done = snapmod.restore(s, a.mode, force)
         except snapmod.RestoreError as e:
             print(red(f"  restore failed: {e}"), file=sys.stderr)
             audit.record("restore_failed", snapshot=s.id, error=str(e)[:500], by=whoami())
@@ -571,6 +627,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="which agent to hook (repeatable; default claude-code)")
     p.set_defaults(fn=cmd_init)
 
+    p = sub.add_parser("uninstall", help="remove SecondKey's hooks from every project and check nothing is left")
+    p.add_argument("--here", action="store_true", help="only this project")
+    p.add_argument("--purge", action="store_true", help="also delete restore points, the audit log and policy files (can't be undone)")
+    p.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
+    p.add_argument("--dry-run", action="store_true", help="only show what would be removed")
+    p.set_defaults(fn=cmd_uninstall)
+
     p = sub.add_parser("check", help="show what SecondKey would decide for a command (nothing is run)")
     p.add_argument("command", nargs="+")
     p.add_argument("--tool", default="Bash", help="tool name; for non-Bash tools pass tool_input JSON as the command")
@@ -630,6 +693,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="overwrite things that exist again / restore twice")
     p.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
     p.add_argument("--dry-run", action="store_true", help="only show what would happen")
+    p.add_argument("--diff", action="store_true", help="show the whole diff, not just the first lines")
     p.set_defaults(fn=cmd_undo)
 
     p = sub.add_parser("prune", help="delete old restore points (also runs automatically once a day)")
