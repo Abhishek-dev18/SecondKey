@@ -171,7 +171,7 @@ More recipes (gate all prod SQL, block force pushes, Neon, retention) in the [po
 - MCP tools are gated by name; their effects can't be snapshotted automatically.
 - Approvals happen in the CLI; Slack sends notifications (buttons are planned).
 - Snapshots are local; Postgres dumps over 2 GB and file snapshots over 500 MB are refused and reported (use the Neon strategy for big databases).
-- Tested on Linux and on Windows with Claude Code (desktop app, Git Bash, PowerShell). PowerShell is understood natively: `Remove-Item -Recurse`, `irm ... | iex`, `Get-Content .env`, `-EncodedCommand` and the usual aliases. macOS should work but is untested.
+- The test suite runs on Linux, Windows and macOS for every change (the Postgres tests on Linux only). Used by hand with Claude Code on Windows (desktop app, Git Bash, PowerShell). PowerShell is understood natively: `Remove-Item -Recurse`, `irm ... | iex`, `Get-Content .env`, `-EncodedCommand` and the usual aliases.
 
 <details>
 <summary><b>Development</b></summary>
@@ -182,7 +182,7 @@ pytest -q                                   # unit, git, files, stubbed k8s/terr
 SECONDKEY_TEST_PG='postgresql://postgres:postgres@localhost:5432/postgres' pytest -q   # + real Postgres and the proxy
 ```
 
-Releases: push a tag like `v0.4.0` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
+Releases: push a tag like `v0.4.1` and `.github/workflows/release.yml` publishes to PyPI via trusted publishing.
 
 | Path | What it is |
 |---|---|

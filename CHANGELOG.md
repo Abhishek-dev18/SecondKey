@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1
+
+The test suite now runs on Windows and macOS as well as Linux. macOS passed as it was; Windows did not.
+
+- **Windows: missing restore points.** `git clean` and `find ... -delete` could run without a snapshot after approval.
+  Both now save the files first.
+- **Windows: Git Bash paths** such as `/c/Users/me/project` are understood, so deletes that use them are snapshotted and
+  the project and system folder checks apply.
+- **Windows: non-English file names** and settings are read as UTF-8, so those files are protected too.
+- Windows: the audit log is locked while writing, so parallel agents can't break its hash chain; tools are never run
+  from the project folder; `.cmd` tools such as `neonctl` are found; junctions are detected on Python before 3.12.
+- Scripts run by absolute path (`/home/me/clean.sh`) are read before they run, like relative ones.
+- The guards on secrets and on SecondKey's own files ignore upper/lower case.
+
 ## 0.4.0
 
 Gaps found in real agent incidents, closed.
