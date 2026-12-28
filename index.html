@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>secondkey · the second key for every agent action</title>
-<meta name="description" content="SecondKey sits between AI agents and production. Safe commands pass, destructive ones are snapshotted and wait for a human, and a wrong yes can be undone.">
+<meta name="description" content="SecondKey sits between AI agents and production. Open source: safe commands pass, destructive ones wait for a human, and a restore point means a wrong yes can be undone. pipx install secondkey">
 <meta name="theme-color" content="#0e0d0b">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -23,7 +23,7 @@ button{cursor:pointer}
 .eyebrow{font-family:'Geist Mono',monospace;font-size:13px;color:var(--hot2);margin-bottom:12px}
 h2{font-size:clamp(30px,4vw,52px);line-height:1.04;letter-spacing:-.04em;margin:0 0 28px;font-weight:600;text-wrap:balance}
 .btn{display:inline-flex;align-items:center;min-height:50px;padding:0 22px;border-radius:999px;text-decoration:none;font-weight:600}
-.btn.hot{background:var(--hot);color:#120a05}.btn.hot:hover{color:#120a05;background:#ff6c35}
+.btn.hot{border:0;cursor:pointer;background:var(--hot);color:#120a05}.btn.hot:hover{color:#120a05;background:#ff6c35}
 .btn.ghost{border:1px solid #4a463e;color:var(--ink);font-weight:500}.btn.ghost:hover{color:var(--ink);border-color:var(--mute)}
 header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;padding-top:22px;padding-bottom:22px}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink)}
@@ -72,9 +72,6 @@ section{padding-top:72px;padding-bottom:40px}
 .fig .cap{font-family:'Geist Mono',monospace;font-size:13px;color:var(--dim)}
 .fig pre{margin:0;font-family:'Geist Mono',monospace;font-size:14px;line-height:1.8;overflow-x:auto;color:var(--ink2)}
 .fig .d{font-size:15px;color:var(--mute)}
-.slack{background:#f7f5f0;color:#141310;border-radius:10px;padding:14px;font-size:15px}
-.slack code{font-family:'Geist Mono',monospace;background:#ffe6da;padding:1px 6px;border-radius:4px;font-size:13px}
-.slack .b{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.slack .b span{border-radius:6px;padding:6px 14px;font-weight:600;font-size:14px;color:#fff}
 .install{border:1px solid var(--line);border-radius:18px;padding:clamp(20px,3vw,36px);display:flex;flex-wrap:wrap;gap:24px 48px;align-items:center;justify-content:space-between;background:var(--panel)}
 .install .tx{flex:1 1 320px}.install .big{font-size:clamp(24px,2.6vw,34px);line-height:1.15;letter-spacing:-.03em;font-weight:600}
 .install .code{flex:1 1 420px;background:#0b0a09;border:1px solid var(--line);border-radius:14px;padding:16px 16px 16px 20px;display:flex;gap:12px;align-items:center}
@@ -86,10 +83,6 @@ td{padding:14px 12px;border-top:1px solid var(--line)}
 th:first-child,td:first-child{padding-left:18px}
 .y{color:var(--ok)}.n{color:var(--dim)}.x{color:var(--bad)}
 tr.us{background:#1d130d}tr.us td:first-child{color:var(--hot2);font-weight:600}
-.price{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));border-top:1px solid var(--line)}
-.price>div{padding:22px 20px 22px 0;border-bottom:1px solid var(--line)}
-.price .p{font-size:40px;font-weight:600;letter-spacing:-.03em;white-space:nowrap}.price .p small{font-size:15px;font-weight:400;color:var(--dim)}
-.price .f{font-size:15px;color:var(--mute)}
 details{border-bottom:1px solid var(--line);padding:4px 0}
 summary{cursor:pointer;padding:14px 0;font-size:19px;font-weight:500;min-height:44px}
 details p{margin:0 0 16px;color:var(--mute)}
@@ -102,8 +95,6 @@ details p{margin:0 0 16px;color:var(--mute)}
 .wl input{flex:1 1 220px;font-size:16px;min-height:52px;padding:0 18px;border-radius:999px;border:0;background:#fff4ee;color:#120a05}
 .wl button{font-weight:600;font-size:16px;min-height:52px;padding:0 24px;border-radius:999px;border:0;background:#120a05;color:#fff4ee}
 .wl .msg{font-size:14px;font-weight:500;min-height:1.4em}
-.wl select{margin-bottom:8px;font:inherit;font-size:15px;min-height:46px;padding:0 16px;border-radius:999px;border:0;background:#fff4ee;color:#120a05;appearance:none;-webkit-appearance:none;
- background-image:linear-gradient(45deg,transparent 50%,#120a05 50%),linear-gradient(135deg,#120a05 50%,transparent 50%);background-position:calc(100% - 22px) 50%,calc(100% - 16px) 50%;background-size:6px 6px;background-repeat:no-repeat}
 .wl button:disabled{opacity:.6;cursor:wait}
 .wl .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 footer{display:flex;flex-wrap:wrap;gap:24px 48px;justify-content:space-between;font-size:14px;color:var(--dim);padding-top:40px;padding-bottom:48px}
@@ -122,9 +113,9 @@ footer div{flex:1 1 300px}
 <nav aria-label="Main">
 <a href="#beliefs">beliefs</a>
 <a href="#product">product</a>
-<a href="#pricing">pricing</a>
+<a href="#questions">questions</a>
 <a href="https://github.com/Abhishek-dev18/SecondKey">github</a>
-<a class="cta" href="#waitlist">get early access</a>
+<a class="cta" href="#install">install</a>
 </nav>
 </header>
 
@@ -132,8 +123,9 @@ footer div{flex:1 1 300px}
 <section id="top" class="wrap" style="padding-top:40px;padding-bottom:24px">
 <h1>agents hold the first key.<br><span>you hold the second.</span></h1>
 <div class="lede">
-<p>SecondKey sits between your AI agents and production. Safe commands pass straight through. Destructive ones stop, get snapshotted, and wait for a human to turn the second key. And if that human says yes by mistake, it can be undone.</p>
-<div><a class="btn hot" href="#waitlist">get early access</a><a class="btn ghost" href="#product">see the product</a></div>
+<p>SecondKey sits between your AI agents and production. Safe commands pass straight through. Destructive ones stop and wait for a human to turn the second key. A restore point is taken right before they run, so a yes given by mistake can be undone.</p>
+<div><button class="btn hot mono" id="hero-copy" type="button" aria-label="Copy install command: pipx install secondkey">pipx install secondkey</button><a class="btn ghost" href="https://github.com/Abhishek-dev18/SecondKey">view on github</a></div>
+<p style="font-size:15px;color:var(--dim);margin:0">Free and open source (Apache-2.0). No account. For Claude Code and Cursor.</p>
 </div>
 </section>
 
@@ -177,7 +169,7 @@ footer div{flex:1 1 300px}
 <div class="eyebrow">beliefs</div>
 <div class="belief"><div>enforce in the path, not in the prompt.</div><div>A code freeze written in instructions didn't stop Replit's agent. A gate the command has to pass through does.</div></div>
 <div class="belief"><div>judge the action, not the agent.</div><div>The same agent is trusted to read a table and stopped before it drops one.</div></div>
-<div class="belief"><div>snapshot before you ask.</div><div>Humans make mistakes too. A restore point taken before the command makes even a wrong yes reversible.</div></div>
+<div class="belief"><div>snapshot before it runs.</div><div>Humans make mistakes too. If the restore point can't be taken, the command doesn't run.</div></div>
 <div class="belief"><div>two keys for anything irreversible.</div><div>The two-person rule protects launch codes and bank vaults. Production deserves the same.</div></div>
 </div>
 </div>
@@ -185,7 +177,7 @@ footer div{flex:1 1 300px}
 
 <section aria-label="The record" class="wrap" style="padding-top:56px">
 <div class="eyebrow">the record</div>
-<h2 style="max-width:820px">this keeps happening, and none of it needed a second key.</h2>
+<h2 style="max-width:820px">this keeps happening, and nothing asked for a second key.</h2>
 <div style="border-top:1px solid var(--line)">
 <div class="rec"><div>jul 2025 · replit</div><div>production database deleted</div><div>during an explicit code freeze</div></div>
 <div class="rec"><div>feb 2026 · datatalks.club</div><div>terraform destroy on live infra</div><div>one teardown command, run by an agent</div></div>
@@ -195,39 +187,45 @@ footer div{flex:1 1 300px}
 
 <section id="product" class="wrap">
 <div class="eyebrow">product</div>
-<h2 style="max-width:860px">one policy file. one slack card. one undo command.</h2>
+<h2 style="max-width:860px">one policy file. one approval. one undo command.</h2>
 <div class="figs">
 <div class="fig">
 <div class="cap">fig 1.1 · policy.yaml</div>
-<pre><span class="y">allow</span>: [SELECT, git commit, terraform plan]
-<span style="color:var(--hot2)">ask</span>:   [DROP, DELETE, terraform destroy,
-        kubectl delete, git push --force]
-<span class="x">deny</span>:  [read .env, read ~/.aws]
-<span class="n">snapshot</span>: before ask
-<span class="n">budget</span>: $20/session</pre>
-<div class="d">Allow, ask or deny, like IAM for agent actions.</div>
+<pre>rules:
+  - match: ["secrets.*",
+            "sql.drop_database"]
+    action: <span class="x">deny</span>
+  - match: ["sql.drop", "tf.destroy",
+            "git.force_push"]
+    action: <span style="color:var(--hot2)">ask</span>
+default: <span class="y">allow</span></pre>
+<div class="d">Allow, ask or deny, like IAM for agent actions. Shortened from the policy that init writes.</div>
 </div>
 <div class="fig">
-<div class="cap">fig 1.2 · #prod-approvals</div>
-<div class="slack">
-<div style="font-weight:600;margin-bottom:4px">secondkey <span style="font-weight:400;color:#6b675f;font-size:13px">· now</span></div>
-<div>Claude Code wants to run <code>DROP TABLE users</code></div>
-<div style="color:#4a463e;font-size:14px;margin-top:8px">prod-db · 48,210 rows · snapshot saved</div>
-<div class="b"><span style="background:#1f7a4d">Approve</span><span style="background:#b42318">Deny</span></div>
-</div>
-<div class="d">Command, target and blast radius, with a restore point already taken.</div>
+<div class="cap">fig 1.2 · your terminal</div>
+<pre><span class="n">$</span> secondkey pending
+req_56ea35  <span style="color:var(--hot2)">pending</span>  claude-code
+  rm -rf data
+  why: fs.delete_recursive → ask
+  impact: 2 files, 4 B in 1 path
+
+<span class="n">$</span> secondkey approve
+<span class="y">approved req_56ea35</span></pre>
+<div class="d">The command, the reason and the blast radius, before you decide. Slack can notify you too.</div>
 </div>
 <div class="fig">
-<div class="cap">fig 1.3 · terminal</div>
-<pre><span class="n">$</span> secondkey undo snap_91c2
-<span class="y">restoring users … 48,210 rows</span>
-<span class="y">checksum ok · 6.2s</span></pre>
-<div class="d">pg_dump or Neon branch for Postgres, state backup for Terraform, saved refs for git.</div>
+<div class="cap">fig 1.3 · changed your mind</div>
+<pre><span class="n">$</span> secondkey undo snap_61576d
+  2 missing, will come back:
+    + data/a.csv
+    + data/b.csv
+  <span class="y">✓ restored data</span></pre>
+<div class="d">See what will change, then put it back. Files, git, Postgres, MySQL, Docker volumes and more.</div>
 </div>
 </div>
 </section>
 
-<section aria-label="Install" class="wrap" style="padding-top:32px;padding-bottom:56px">
+<section id="install" aria-label="Install" class="wrap" style="padding-top:32px;padding-bottom:56px">
 <div class="install">
 <div class="tx">
 <div class="eyebrow" style="margin-bottom:10px">install</div>
@@ -253,51 +251,38 @@ footer div{flex:1 1 300px}
 <tr><td>approval-only gates</td><td>yes</td><td class="n">no</td><td>yes</td></tr>
 <tr><td>enterprise backup rewind</td><td class="n">no, it restores after</td><td>from backups</td><td>yes, at enterprise prices</td></tr>
 <tr><td>database branching</td><td class="n">no</td><td>yes</td><td class="n">one database only</td></tr>
-<tr class="us"><td>secondkey</td><td class="y">yes</td><td class="y">yes, before asking</td><td class="y">postgres, terraform, git, cloud</td></tr>
+<tr class="us"><td>secondkey</td><td class="y">yes</td><td class="y">yes, right before it runs</td><td class="y">files, git, databases, docker, aws</td></tr>
 </tbody>
 </table>
 </div>
 </section>
 
-<section id="pricing" class="wrap">
-<div class="eyebrow">pricing</div>
-<h2>safety is free. teams pay for the shared parts.</h2>
-<div class="price">
-<div><div style="color:var(--mute)">free</div><div class="p">$0</div><div class="f">open-source cli, hooks, policies, snapshots, undo</div></div>
-<div><div style="color:var(--hot2)">team</div><div class="p">$15<small> /dev/mo</small></div><div class="f">hosted approvals, slack app, team policies, 30-day history</div></div>
-<div><div style="color:var(--mute)">business</div><div class="p">$40<small> /dev/mo</small></div><div class="f">role-based approvals, sso, 1-year audit, cloud snapshots</div></div>
-<div><div style="color:var(--mute)">enterprise</div><div class="p">custom</div><div class="f">self-hosted, servicenow and jira change requests, siem</div></div>
-</div>
-</section>
-
-<section aria-label="Questions" class="wrap" style="padding-top:56px">
+<section id="questions" aria-label="Questions" class="wrap" style="padding-top:56px">
 <div class="split">
 <div style="flex:1 1 280px"><div class="eyebrow">questions</div><h2 style="margin:0">the honest answers.</h2></div>
 <div style="flex:1.6 1 460px;border-top:1px solid var(--line)">
 <details><summary>does it slow my agent down?</summary><p>Safe commands are checked locally and pass straight through. Only actions your policy marks as risky wait for a human.</p></details>
 <details><summary>is this a sandbox?</summary><p>No. Sandboxes isolate where code runs. SecondKey controls what an agent may do to the real systems it already has access to. They work well together.</p></details>
-<details><summary>what can't be undone?</summary><p>Anything outside your systems: an email sent, a payment made, a webhook fired. Those should be set to deny or ask, never allowed automatically. Data written after a restore point also needs merging, which SecondKey flags for you.</p></details>
-<details><summary>what if the agent bypasses the hook?</summary><p>For databases, run the SQL proxy so raw connections need the second key too. Pair it with scoped, short-lived credentials so the agent never holds a key that skips the gate.</p></details>
-<details><summary>where does my data go?</summary><p>The free version runs entirely on your machine, and snapshots stay in your own storage. The hosted tiers only see approval metadata unless you choose otherwise.</p></details>
+<details><summary>what can't be undone?</summary><p>Anything outside your systems: an email sent, a payment made, a webhook fired. Those should be set to deny or ask, never allowed automatically. A destroyed Terraform stack isn't rebuilt either: SecondKey saves the state and tells you how to recreate it.</p></details>
+<details><summary>what if the agent bypasses the hook?</summary><p>It can happen: a hook sees the command, not everything a program does once it starts. For databases, run the SQL proxy so raw connections need the second key too. Pair it with scoped, short-lived credentials so the agent never holds a key that skips the gate.</p></details>
+<details><summary>where does my data go?</summary><p>Nowhere. Policy, approvals, restore points and the audit log are files on your machine. AWS and Neon restore points stay in your own account, and Slack only gets a message if you set a webhook.</p></details>
+<details><summary>what does it cost?</summary><p>Nothing. Everything on this page is free and open source. There is no paid plan today.</p></details>
+<details><summary>how do i remove it?</summary><p>Run <code>secondkey uninstall</code>. It takes its hooks out of every project it knows about and tells you if anything is left.</p></details>
 </div>
 </div>
 </section>
 </main>
 
-<section id="waitlist" class="wl" style="padding:0">
+<section id="team" class="wl" style="padding:0">
 <div class="wrap">
-<h2>let agents work.<br>keep the second key.</h2>
+<h2>want this<br>for your team?</h2>
 <form id="wl" action="https://formspree.io/f/xjywdagr" method="POST" novalidate>
-<label for="wl-plan">interested in</label>
-<select id="wl-plan" name="interest">
-<option value="updates">just keep me posted</option>
-<option value="team">team: hosted approvals + slack</option>
-<option value="business">business: sso + 1-year audit</option>
-<option value="enterprise">enterprise: self-hosted, servicenow/jira</option>
-</select>
+<p style="margin:0 0 8px;font-size:16px">The tool is free and ready to use now. If your team needs something it doesn't do yet, like shared approvals, tell me. I read every message.</p>
+<label for="wl-need">what would your team need? (optional)</label>
+<input id="wl-need" name="need" type="text" maxlength="300" autocomplete="off" style="flex:none;margin-bottom:8px">
 <label for="wl-email">work email</label>
-<div class="r"><input id="wl-email" name="email" type="email" placeholder="you@company.com" autocomplete="email" required><button type="submit" id="wl-btn">join waitlist</button></div>
-<input type="hidden" name="_subject" value="SecondKey waitlist signup">
+<div class="r"><input id="wl-email" name="email" type="email" placeholder="you@company.com" autocomplete="email" required><button type="submit" id="wl-btn">send</button></div>
+<input type="hidden" name="_subject" value="SecondKey team interest">
 <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
 <div class="msg" id="wl-msg" aria-live="polite"></div>
 </form>
@@ -305,8 +290,8 @@ footer div{flex:1 1 300px}
 </section>
 
 <footer class="wrap">
-<div><div style="color:var(--ink);font-weight:600;font-size:18px;margin-bottom:6px">second<span style="color:var(--hot)">key</span></div><div>the second key for every agent action. concept page: features and pricing are a draft.</div></div>
-<div><div style="color:#c9c4b8;margin-bottom:6px">built to work with</div><div>claude code · cursor · model context protocol · postgres · neon · terraform · kubernetes · git · slack · keycloak</div></div>
+<div><div style="color:var(--ink);font-weight:600;font-size:18px;margin-bottom:6px">second<span style="color:var(--hot)">key</span></div><div>the second key for every agent action. open source, Apache-2.0. <a href="https://github.com/Abhishek-dev18/SecondKey">github</a> · <a href="https://pypi.org/project/secondkey/">pypi</a></div></div>
+<div><div style="color:#c9c4b8;margin-bottom:6px">works with</div><div>claude code · cursor · mcp tools · files · git · postgres · neon · mysql · docker · kubernetes · terraform · aws</div></div>
 </footer>
 
 <script>
@@ -351,7 +336,7 @@ function tick() {
       if (c.x + 9 >= 16) {
         c.x = 16;
         if (c.k === 'secret') { c.st = 'denied'; c.fade = 0; deniedN++; log('deny', c.cmd, 'policy: secrets.read'); }
-        else { c.st = 'held'; c.snap = snapId(); log('hold', c.cmd, c.snap + ' saved'); }
+        else { c.st = 'held'; c.snap = snapId(); log('hold', c.cmd, 'waiting for you'); }
       } else c.x += 9;
       continue;
     }
@@ -372,7 +357,7 @@ function tick() {
 }
 function decide(i, ok) {
   const c = chips[i]; if (!c || c.st !== 'held') return;
-  if (ok) { c.st = 'approved'; approvedN++; log('approved', c.cmd, 'by you · ' + c.snap, { snap: c.snap, undoable: true }); }
+  if (ok) { c.st = 'approved'; approvedN++; log('approved', c.cmd, c.snap + ' saved', { snap: c.snap, undoable: true }); }
   else { c.st = 'denied'; c.fade = 0; deniedN++; log('denied', c.cmd, 'by you · nothing touched'); }
   render();
 }
@@ -431,6 +416,13 @@ $('try').addEventListener('submit', e => {
   inp.value = ''; playing = true; $('play').textContent = 'pause'; render();
 });
 
+let heroT;
+$('hero-copy').addEventListener('click', () => {
+  const b = $('hero-copy'), cmd = 'pipx install secondkey'; clearTimeout(heroT);
+  const done = ok => { b.textContent = ok ? 'copied. paste in your terminal' : cmd; heroT = setTimeout(() => b.textContent = cmd, 1800); };
+  try { navigator.clipboard.writeText(cmd).then(() => done(true), () => done(false)); } catch (e) { done(false); }
+});
+
 let copyT;
 $('copy').addEventListener('click', () => {
   const b = $('copy'); clearTimeout(copyT);
@@ -445,13 +437,13 @@ $('wl').addEventListener('submit', async e => {
   b.disabled = true; b.textContent = 'sending…'; m.textContent = '';
   try {
     const r = await fetch(f.action, { method: 'POST', body: new FormData(f), headers: { Accept: 'application/json' } });
-    if (r.ok) { m.textContent = "you're on the list. i'll be in touch."; f.reset(); }
+    if (r.ok) { m.textContent = "got it. i'll be in touch."; f.reset(); }
     else {
       const d = await r.json().catch(() => ({}));
       m.textContent = (d.errors && d.errors.map(x => x.message).join(', ')) || 'something went wrong. try again?';
     }
   } catch (err) { m.textContent = 'network error. try again?'; }
-  b.disabled = false; b.textContent = 'join waitlist';
+  b.disabled = false; b.textContent = 'send';
 });
 
 render();
